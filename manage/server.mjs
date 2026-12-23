@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertProductionAuthConfig } from "./server/auth.mjs";
+import { decodeRequestPathname, isPathInsideRoot, unhandledRequestError } from "./server/httpPath.mjs";
 import { routeManageRequest } from "./server/manageRoutes.mjs";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -32,11 +33,17 @@ function send(res, status, body, contentType) {
 
 function serveStatic(req, res) {
   const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
-  const decodedPath = decodeURIComponent(url.pathname);
+  let decodedPath;
+  try {
+    decodedPath = decodeRequestPathname(url.pathname);
+  } catch {
+    send(res, 400, "Bad Request", "text/plain; charset=utf-8");
+    return;
+  }
   const requestedPath = decodedPath === "/" ? "/index.html" : decodedPath;
   const absolutePath = path.resolve(distRoot, `.${requestedPath}`);
 
-  if (!absolutePath.startsWith(distRoot)) {
+  if (!isPathInsideRoot(absolutePath, distRoot)) {
     send(res, 403, "Forbidden", "text/plain; charset=utf-8");
     return;
   }
@@ -53,11 +60,21 @@ function serveStatic(req, res) {
 
 http
   .createServer(async (req, res) => {
-    if (await routeManageRequest(req, res, baseUrl)) {
-      return;
-    }
+    try {
+      if (await routeManageRequest(req, res, baseUrl)) {
+        return;
+      }
 
-    serveStatic(req, res);
+      serveStatic(req, res);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || "Internal server error");
+      console.error("Unhandled request error:", message);
+      if (res.headersSent) {
+        return;
+      }
+      const { status, body } = unhandledRequestError(error);
+      send(res, status, body, "text/plain; charset=utf-8");
+    }
   })
   .listen(port, host, () => {
     console.log(`Manage server listening at ${baseUrl}`);

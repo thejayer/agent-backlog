@@ -84,6 +84,7 @@ import {
   writeShellPreference,
 } from "./lib/shellPreferences.mjs";
 import { useManageNavigation } from "./components/useManageNavigation.mjs";
+import { authErrorFromSearch } from "./lib/authError.mjs";
 import { BacklogRoute } from "./features/backlog/BacklogRoute.jsx";
 import { useBacklogController } from "./features/backlog/useBacklogController.mjs";
 import { TodayOverview } from "./features/today/TodayRoute.jsx";
@@ -104,8 +105,7 @@ function authErrorFromUrl() {
     return "";
   }
 
-  const message = new URLSearchParams(window.location.search).get("auth_error");
-  return message ? decodeURIComponent(message) : "";
+  return authErrorFromSearch(window.location.search);
 }
 
 export default function App() {

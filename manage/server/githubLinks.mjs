@@ -9,7 +9,18 @@ function keyVariants(key) {
 }
 
 export function normalizedGithubUrl(value) {
-  return String(value || "").trim().replace(/\/$/, "").toLowerCase();
+  const normalized = String(value || "").trim().replace(/\/$/, "").toLowerCase();
+
+  if (!normalized) {
+    return "";
+  }
+
+  try {
+    const url = new URL(normalized);
+    return url.protocol === "http:" || url.protocol === "https:" ? normalized : "";
+  } catch {
+    return "";
+  }
 }
 
 function containsKey(value, variants) {

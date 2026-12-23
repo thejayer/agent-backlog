@@ -10,6 +10,7 @@ import {
   initiativeHealthLabels,
   initiativeRollup,
   initiativeStatusLabels,
+  safeExternalUrl,
 } from "../../lib/manageFormat.mjs";
 
 export function InitiativeMetric({ label, value, note }) {
@@ -150,8 +151,8 @@ export function InitiativeTimeline({ packetKeys, items, githubCache, githubState
             <div className="initiative-timeline-action">
               {event.type === "packet" ? (
                 <button type="button" onClick={() => onOpenPacket(event.packetKey)}>Open packet</button>
-              ) : event.url ? (
-                <a href={event.url} target="_blank" rel="noreferrer">{event.type === "pull_request" ? "View PR" : "View run"}<Icon name="external" /></a>
+              ) : safeExternalUrl(event.url) ? (
+                <a href={safeExternalUrl(event.url)} target="_blank" rel="noreferrer">{event.type === "pull_request" ? "View PR" : "View run"}<Icon name="external" /></a>
               ) : null}
             </div>
           </article>

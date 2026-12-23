@@ -8,10 +8,12 @@ import {
   formatProviderState,
   formatRepoSyncFreshness,
   formatStorageKind,
+  githubFreshnessFromState,
   githubMatchCount,
   githubSyncTone,
   manageOrigin,
   repoHealthStatus,
+  safeExternalUrl,
 } from "../../lib/manageFormat.mjs";
 
 export function SystemStatusPanel({ systemStatus, systemState, systemMessage, onRefresh }) {
@@ -168,7 +170,11 @@ export function MergedPullReconciliation({
                     <span>{pullRequest.repoId} #{pullRequest.number}</span>
                     <time dateTime={pullRequest.mergedAt}>Merged {formatDateTime(pullRequest.mergedAt)}</time>
                   </div>
-                  <a href={pullRequest.url} target="_blank" rel="noreferrer">{pullRequest.title}</a>
+                  {safeExternalUrl(pullRequest.url) ? (
+                    <a href={safeExternalUrl(pullRequest.url)} target="_blank" rel="noreferrer">{pullRequest.title}</a>
+                  ) : (
+                    <span>{pullRequest.title}</span>
+                  )}
                   <small>{pullRequest.branch || "Branch not recorded"}</small>
                 </div>
 
@@ -340,9 +346,11 @@ export function RepoHealth({
                   <Icon name="branch" />
                   {repoStats.defaultBranch}
                 </span>
-                <a className="button secondary" href={repoUrl} target="_blank" rel="noreferrer">
-                  Open repo
-                </a>
+                {safeExternalUrl(repoUrl) ? (
+                  <a className="button secondary" href={safeExternalUrl(repoUrl)} target="_blank" rel="noreferrer">
+                    Open repo
+                  </a>
+                ) : null}
               </div>
             </article>
           );

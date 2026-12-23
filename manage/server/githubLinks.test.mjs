@@ -3,6 +3,7 @@ import {
   completionLinkMatches,
   findCompletionPullRequest,
   findGithubMatchesForItem,
+  normalizedGithubUrl,
   parseGithubPullRequestRef,
   reconcileMergedPullRequests,
 } from "./githubLinks.mjs";
@@ -136,6 +137,17 @@ describe("parseGithubPullRequestRef", () => {
   it("rejects non-pull-request URLs", () => {
     expect(parseGithubPullRequestRef("https://github.com/thejayer/agent-backlog")).toBeNull();
     expect(parseGithubPullRequestRef("thejayer/agent-backlog#21")).toBeNull();
+  });
+});
+
+describe("normalizedGithubUrl", () => {
+  it("keeps http(s) GitHub URLs and drops javascript/data/vbscript schemes", () => {
+    expect(normalizedGithubUrl("https://GitHub.com/TheJayer/Agent-Backlog/pull/21/"))
+      .toBe("https://github.com/thejayer/agent-backlog/pull/21");
+    expect(normalizedGithubUrl("")).toBe("");
+    expect(normalizedGithubUrl("javascript:alert(1)")).toBe("");
+    expect(normalizedGithubUrl("data:text/html,hi")).toBe("");
+    expect(normalizedGithubUrl("vbscript:MsgBox(1)")).toBe("");
   });
 });
 

@@ -115,8 +115,10 @@ function compactGithubLinks(githubLinks) {
   return lines.length > 0 ? lines.join("\n") : "- None recorded";
 }
 
+const activeLeaseStatuses = new Set(["claimed", "in_progress"]);
+
 function isExpiredLease(workItem, now = Date.now()) {
-  if (!workItem.leaseExpiresAt) {
+  if (!activeLeaseStatuses.has(workItem?.status) || !workItem.leaseExpiresAt) {
     return false;
   }
 

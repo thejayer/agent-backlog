@@ -20,6 +20,7 @@ import {
   isLeaseActive,
   itemToDraft,
   linesFromValue,
+  safeExternalUrl,
 } from "../../lib/manageFormat.mjs";
 
 const repoOptions = repositories.map((repo) => repo.id);
@@ -143,8 +144,8 @@ export function WorkPacketDetail({
         >
           {linkState === "linking" ? "Linking GitHub" : "Link GitHub"}
         </button>
-        {item.githubIssueUrl ? (
-          <a className="button secondary" href={item.githubIssueUrl} target="_blank" rel="noreferrer">
+        {safeExternalUrl(item.githubIssueUrl) ? (
+          <a className="button secondary" href={safeExternalUrl(item.githubIssueUrl)} target="_blank" rel="noreferrer">
             Open issue
           </a>
         ) : (
@@ -444,8 +445,8 @@ export function PacketHandoffTab({
           </div>
           <div>
             <span>Matched PR</span>
-            {item.githubPrUrl ? (
-              <a href={item.githubPrUrl} target="_blank" rel="noreferrer">
+            {safeExternalUrl(item.githubPrUrl) ? (
+              <a href={safeExternalUrl(item.githubPrUrl)} target="_blank" rel="noreferrer">
                 {item.githubPrUrl}
               </a>
             ) : (
@@ -458,8 +459,8 @@ export function PacketHandoffTab({
           </div>
           <div>
             <span>GitHub issue</span>
-            {item.githubIssueUrl ? (
-              <a href={item.githubIssueUrl} target="_blank" rel="noreferrer">
+            {safeExternalUrl(item.githubIssueUrl) ? (
+              <a href={safeExternalUrl(item.githubIssueUrl)} target="_blank" rel="noreferrer">
                 {item.githubIssueTitle || item.githubIssueUrl}
               </a>
             ) : (
@@ -515,24 +516,33 @@ export function PacketHandoffTab({
       <Section title="GitHub activity">
         {matchCount > 0 ? (
           <div className="github-match-list">
-            {(item.githubLinks?.pullRequests || []).map((pullRequest) => (
-              <a key={pullRequest.url} href={pullRequest.url} target="_blank" rel="noreferrer">
-                PR #{pullRequest.number}: {pullRequest.title}
-              </a>
-            ))}
+            {(item.githubLinks?.pullRequests || []).map((pullRequest) => {
+              const href = safeExternalUrl(pullRequest.url);
+              return href ? (
+                <a key={pullRequest.url} href={href} target="_blank" rel="noreferrer">
+                  PR #{pullRequest.number}: {pullRequest.title}
+                </a>
+              ) : null;
+            })}
             {(item.githubLinks?.branches || []).map((branch) => (
               <code key={branch.name}>{branch.name}</code>
             ))}
-            {(item.githubLinks?.issues || []).map((issue) => (
-              <a key={issue.url} href={issue.url} target="_blank" rel="noreferrer">
-                Issue #{issue.number}: {issue.title}
-              </a>
-            ))}
-            {(item.githubLinks?.workflowRuns || []).map((run) => (
-              <a key={run.url} href={run.url} target="_blank" rel="noreferrer">
-                {run.name}: {run.branch}
-              </a>
-            ))}
+            {(item.githubLinks?.issues || []).map((issue) => {
+              const href = safeExternalUrl(issue.url);
+              return href ? (
+                <a key={issue.url} href={href} target="_blank" rel="noreferrer">
+                  Issue #{issue.number}: {issue.title}
+                </a>
+              ) : null;
+            })}
+            {(item.githubLinks?.workflowRuns || []).map((run) => {
+              const href = safeExternalUrl(run.url);
+              return href ? (
+                <a key={run.url} href={href} target="_blank" rel="noreferrer">
+                  {run.name}: {run.branch}
+                </a>
+              ) : null;
+            })}
           </div>
         ) : (
           <p>No cached GitHub matches recorded.</p>
@@ -665,7 +675,7 @@ export function PacketWorkflow({ item }) {
 export function ReviewSummary({ item, update }) {
   const reviewUpdate = update || {};
   const branch = reviewUpdate.githubBranch || item.githubBranch;
-  const prUrl = reviewUpdate.githubPrUrl || item.githubPrUrl;
+  const prUrl = safeExternalUrl(reviewUpdate.githubPrUrl || item.githubPrUrl);
 
   if (!reviewUpdate.note && !branch && !prUrl && !hasStructuredAgentUpdate(reviewUpdate)) {
     return <p className="detail-note">No structured review writeback recorded yet.</p>;
@@ -732,7 +742,7 @@ export function StructuredAgentUpdate({ update }) {
   const blockers = linesFromValue(update?.blockers);
   const nextSteps = linesFromValue(update?.nextSteps);
   const branch = update?.githubBranch;
-  const prUrl = update?.githubPrUrl;
+  const prUrl = safeExternalUrl(update?.githubPrUrl);
 
   if (!branch && !prUrl && testsRun.length === 0 && filesChanged.length === 0 && blockers.length === 0 && nextSteps.length === 0) {
     return null;

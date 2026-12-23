@@ -15,6 +15,7 @@ import {
   uniquePullRequests,
   workItemLinksPullRequest,
 } from "./githubLinks.mjs";
+import { requireSafeGithubLinks, requireSafeHttpUrl } from "./httpUrl.mjs";
 import { appendPacketEvent, lifecyclePacketEvent, resetPacketEvents } from "./packetEventStore.mjs";
 import {
   createWorkItemState,
@@ -443,17 +444,17 @@ async function createWorkItemUnlocked(payload) {
     desiredOutcome: String(payload.desiredOutcome || "").trim(),
     acceptanceCriteria: splitLines(payload.acceptanceCriteria),
     relevantFiles: splitLines(payload.relevantFiles),
-    relevantUrls: splitLines(payload.relevantUrls),
+    relevantUrls: splitLines(payload.relevantUrls).map((url) => requireSafeHttpUrl(url, "relevantUrls")),
     implementationNotes: splitLines(payload.implementationNotes),
     testCommands: splitLines(payload.testCommands),
     deployNotes: String(payload.deployNotes || "Not recorded.").trim(),
     blockedBy: String(payload.blockedBy || "").trim(),
     githubBranch: String(payload.githubBranch || "").trim(),
-    githubPrUrl: String(payload.githubPrUrl || "").trim(),
-    githubIssueUrl: String(payload.githubIssueUrl || "").trim(),
+    githubPrUrl: requireSafeHttpUrl(payload.githubPrUrl, "githubPrUrl"),
+    githubIssueUrl: requireSafeHttpUrl(payload.githubIssueUrl, "githubIssueUrl"),
     githubIssueNumber: payload.githubIssueNumber ? Number(payload.githubIssueNumber) : null,
     githubIssueTitle: String(payload.githubIssueTitle || "").trim(),
-    githubLinks: payload.githubLinks || null,
+    githubLinks: requireSafeGithubLinks(payload.githubLinks),
     lastGithubLinkUpdate: payload.lastGithubLinkUpdate || null,
     agent: String(payload.agent || "").trim(),
     claimedBy: "",
@@ -560,6 +561,7 @@ async function patchWorkItemUnlocked(key, updates, options = {}) {
     "githubIssueUrl",
     "githubIssueNumber",
     "githubIssueTitle",
+    "githubLinks",
     "agent",
     "claimedBy",
     "claimedAt",
@@ -594,6 +596,22 @@ async function patchWorkItemUnlocked(key, updates, options = {}) {
           : listFields.has(field)
             ? splitLines(value)
             : value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(cleaned, "githubPrUrl")) {
+    cleaned.githubPrUrl = requireSafeHttpUrl(cleaned.githubPrUrl, "githubPrUrl");
+  }
+
+  if (Object.prototype.hasOwnProperty.call(cleaned, "githubIssueUrl")) {
+    cleaned.githubIssueUrl = requireSafeHttpUrl(cleaned.githubIssueUrl, "githubIssueUrl");
+  }
+
+  if (Object.prototype.hasOwnProperty.call(cleaned, "relevantUrls")) {
+    cleaned.relevantUrls = cleaned.relevantUrls.map((url) => requireSafeHttpUrl(url, "relevantUrls"));
+  }
+
+  if (Object.prototype.hasOwnProperty.call(cleaned, "githubLinks")) {
+    cleaned.githubLinks = requireSafeGithubLinks(cleaned.githubLinks);
   }
 
   const now = new Date().toISOString();
@@ -910,7 +928,9 @@ async function updateTaskStatusUnlocked(key, payload = {}, options = {}) {
   const blockers = splitWritebackLines(payload, "blockers");
   const nextSteps = splitWritebackLines(payload, "nextSteps");
   const githubBranch = payload.githubBranch === undefined ? currentItem.githubBranch : String(payload.githubBranch || "").trim();
-  const githubPrUrl = payload.githubPrUrl === undefined ? currentItem.githubPrUrl : String(payload.githubPrUrl || "").trim();
+  const githubPrUrl = payload.githubPrUrl === undefined
+    ? currentItem.githubPrUrl
+    : requireSafeHttpUrl(payload.githubPrUrl, "githubPrUrl");
   const normalizedWriteback = {
     ...payload,
     ...(hasPayloadField(payload, "testsRun") || hasPayloadField(payload, "testCommandsRun")
@@ -1004,7 +1024,7 @@ async function applyGithubMatchesUnlocked(key, matches = {}) {
   const nextItem = {
     ...currentItem,
     githubBranch: matches.bestBranch || currentItem.githubBranch || "",
-    githubPrUrl: matches.bestPrUrl || currentItem.githubPrUrl || "",
+    githubPrUrl: requireSafeHttpUrl(matches.bestPrUrl || currentItem.githubPrUrl || "", "githubPrUrl"),
     githubLinks: {
       ...matches,
       matchedAt: matches.matchedAt || now,
@@ -1042,7 +1062,7 @@ async function linkMergedPullRequestUnlocked(key, {
   }
 
   const currentItem = items[index];
-  const pullRequestUrl = String(pullRequest?.url || "").trim();
+  const pullRequestUrl = requireSafeHttpUrl(pullRequest?.url, "githubPrUrl");
 
   if (!repoMatchesWorkItem(currentItem, repo)) {
     throw Object.assign(new Error("Pull request repository does not match the selected work packet"), { statusCode: 409 });
@@ -1096,7 +1116,7 @@ async function recordGithubIssueUnlocked(key, issue = {}) {
 
   const currentItem = items[index];
   const now = new Date().toISOString();
-  const issueUrl = String(issue.url || issue.html_url || "").trim();
+  const issueUrl = requireSafeHttpUrl(issue.url || issue.html_url, "githubIssueUrl");
   const issueNumber = issue.number ? Number(issue.number) : null;
   const issueTitle = String(issue.title || currentItem.githubIssueTitle || "").trim();
   const nextItem = {

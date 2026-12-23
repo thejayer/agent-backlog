@@ -142,7 +142,9 @@ export function normalizePacketEvent(event = {}) {
   }
 
   const evidenceUrl = String(event.evidenceUrl || "").trim();
-  if (evidenceUrl && !/^https:\/\/(github\.com|cursor\.com)\//i.test(evidenceUrl) && !evidenceUrl.startsWith("/")) {
+  const isTrustedHttps = /^https:\/\/(github\.com|cursor\.com)\//i.test(evidenceUrl);
+  const isSafeRelativePath = evidenceUrl.startsWith("/") && !/^\/[\\/]/.test(evidenceUrl);
+  if (evidenceUrl && (/[\u0000-\u001f\u007f]/.test(evidenceUrl) || (!isTrustedHttps && !isSafeRelativePath))) {
     throw Object.assign(new Error("Packet event evidenceUrl must be a trusted https link"), { statusCode: 400 });
   }
 

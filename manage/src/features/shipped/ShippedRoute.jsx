@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Icon } from "../../components/Icon.jsx";
 import { availableWorkYears, buildWorkCalendar } from "../../lib/workCalendar.mjs";
+import { safeExternalUrl } from "../../lib/manageFormat.mjs";
 
 export function ShippedMetric({ label, value, note }) {
   return (
@@ -175,7 +176,11 @@ export function ShippedOverview({
                 {selectedDay.pullRequests.length ? selectedDay.pullRequests.map((pullRequest) => (
                   <div className="shipped-item shipped-pr" key={pullRequest.id}>
                     <span className="shipped-item-key">{pullRequest.repo} #{pullRequest.number}</span>
-                    <a href={pullRequest.url} target="_blank" rel="noreferrer">{pullRequest.title}</a>
+                    {safeExternalUrl(pullRequest.url) ? (
+                      <a href={safeExternalUrl(pullRequest.url)} target="_blank" rel="noreferrer">{pullRequest.title}</a>
+                    ) : (
+                      <span>{pullRequest.title}</span>
+                    )}
                     <small>
                       {pullRequest.author ? `Opened by ${pullRequest.author}` : "Author not recorded"}
                     </small>

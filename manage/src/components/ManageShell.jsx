@@ -270,7 +270,7 @@ export function ManageShell({
           <div className="brand-mark">A</div>
           <div>
             <div className="brand-name">Agent Backlog</div>
-            <div className="brand-domain">localhost:5186</div>
+            <div className="brand-domain">{typeof window !== "undefined" ? window.location.host : ""}</div>
           </div>
         </div>
 

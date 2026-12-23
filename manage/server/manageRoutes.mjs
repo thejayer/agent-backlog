@@ -1048,18 +1048,40 @@ async function handleRoute(req, res, baseUrl) {
   return false;
 }
 
-export async function routeManageRequest(req, res, baseUrl) {
-  try {
-    return await handleRoute(req, res, baseUrl);
-  } catch (error) {
-    const status = error.statusCode || (error instanceof SyntaxError ? 400 : 500);
-    sendJson(res, status, {
+export function apiErrorPayload(error, { production = process.env.NODE_ENV === "production" } = {}) {
+  const status = error.statusCode
+    || (error instanceof SyntaxError || error instanceof URIError ? 400 : 500);
+  const hideInternals = production && status >= 500;
+
+  if (status >= 500) {
+    console.error(error);
+  }
+
+  if (hideInternals) {
+    return {
+      status,
+      body: { error: "Internal server error" },
+    };
+  }
+
+  return {
+    status,
+    body: {
       error: error.message || "API request failed",
       ...(error.code ? { code: error.code } : {}),
       ...(error.details ? { details: error.details } : {}),
       ...(Number.isFinite(error.expectedRevision) ? { expectedRevision: error.expectedRevision } : {}),
       ...(Number.isFinite(error.actualRevision) ? { actualRevision: error.actualRevision } : {}),
-    });
+    },
+  };
+}
+
+export async function routeManageRequest(req, res, baseUrl) {
+  try {
+    return await handleRoute(req, res, baseUrl);
+  } catch (error) {
+    const { status, body } = apiErrorPayload(error);
+    sendJson(res, status, body);
     return true;
   }
 }

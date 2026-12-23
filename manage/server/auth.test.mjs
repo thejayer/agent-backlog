@@ -624,16 +624,21 @@ describe("agent token rotation", () => {
     process.env.MANAGE_VIEWER_TOKEN = "previous-token";
     expect(getPreviousAccessToken()).toBe("");
     expect(hasValidBearer(bearerReq("previous-token"))).toBe(false);
+    expect(console.warn.mock.calls.some((args) =>
+      String(args[0] || "").includes("Ignoring MANAGE_AUTH_TOKEN_PREVIOUS"),
+    )).toBe(true);
 
     vi.restoreAllMocks();
   });
 
   it("disables previous when it equals the operator token or the effective non-production operator token", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     process.env.MANAGE_AUTH_TOKEN = "agent-token";
     process.env.MANAGE_OPERATOR_TOKEN = "operator-token";
     process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "operator-token";
     expect(getPreviousAccessToken()).toBe("");
     expect(hasValidBearer(bearerReq("operator-token"))).toBe(false);
+    expect(warn.mock.calls.some((args) => String(args[0] || "").includes("must differ from MANAGE_OPERATOR_TOKEN"))).toBe(true);
 
     delete process.env.MANAGE_OPERATOR_TOKEN;
     process.env.MANAGE_ADMIN_TOKEN = "admin-token";
@@ -646,6 +651,7 @@ describe("agent token rotation", () => {
     process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "manage-local";
     expect(getPreviousAccessToken()).toBe("");
     expect(hasValidBearer(bearerReq("manage-local"))).toBe(false);
+    warn.mockRestore();
   });
 
   it("does not change production config checks", () => {

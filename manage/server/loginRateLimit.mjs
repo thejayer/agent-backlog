@@ -3,16 +3,22 @@ export const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 export const DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS = 10_000;
 
 function parsePositiveInt(value, fallback) {
-  const parsed = Number.parseInt(String(value ?? ""), 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const raw = String(value ?? "").trim();
+  if (!/^\d+$/.test(raw)) {
     return fallback;
   }
+
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return fallback;
+  }
+
   return parsed;
 }
 
 export function normalizeClientIp(value) {
-  const ip = String(value || "").trim();
-  return ip.replace(/^::ffff:/i, "");
+  const ip = String(value || "").trim().replace(/^::ffff:/i, "");
+  return ip.includes(":") ? ip.toLowerCase() : ip;
 }
 
 function isValidIp(value) {
@@ -28,7 +34,7 @@ function isValidIp(value) {
     });
   }
 
-  return ip.includes(":") && /^[0-9a-fA-F:]+$/.test(ip) && ip.length <= 45;
+  return ip.includes(":") && /^[0-9a-f:]+$/.test(ip) && ip.length <= 45;
 }
 
 function headerValue(headers, name) {
@@ -39,14 +45,18 @@ function headerValue(headers, name) {
   return String(raw || "");
 }
 
-function firstValidForwardedIp(req) {
-  for (const part of headerValue(req?.headers, "x-forwarded-for").split(",")) {
-    const candidate = normalizeClientIp(part);
-    if (isValidIp(candidate)) {
-      return candidate;
-    }
+function forwardedClientIp(req, hops) {
+  const parts = headerValue(req?.headers, "x-forwarded-for")
+    .split(",")
+    .map((part) => normalizeClientIp(part))
+    .filter((part) => isValidIp(part));
+
+  if (parts.length === 0) {
+    return "";
   }
-  return "";
+
+  const offset = Math.min(Math.max(hops, 1), parts.length);
+  return parts[parts.length - offset];
 }
 
 export function createLoginRateLimiter({
@@ -55,12 +65,14 @@ export function createLoginRateLimiter({
   windowMs = parsePositiveInt(process.env.MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS, DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MS),
   maxKeys = parsePositiveInt(process.env.MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS, DEFAULT_LOGIN_RATE_LIMIT_MAX_KEYS),
   trustProxy = process.env.MANAGE_TRUST_PROXY === "true",
+  trustProxyHops = parsePositiveInt(process.env.MANAGE_TRUST_PROXY_HOPS, 1),
 } = {}) {
   const failures = new Map();
+  const inFlight = new Map();
 
   function clientKey(req) {
     if (trustProxy) {
-      const forwarded = firstValidForwardedIp(req);
+      const forwarded = forwardedClientIp(req, trustProxyHops);
       if (forwarded) {
         return forwarded;
       }
@@ -85,18 +97,61 @@ export function createLoginRateLimiter({
     }
   }
 
-  function evictOldest(count) {
-    const keys = failures.keys();
-    for (let i = 0; i < count; i += 1) {
-      const oldest = keys.next();
-      if (oldest.done) {
-        break;
-      }
-      failures.delete(oldest.value);
+  function inFlightCount(key) {
+    return inFlight.get(key) || 0;
+  }
+
+  function addInFlight(key, delta) {
+    const next = inFlightCount(key) + delta;
+    if (next <= 0) {
+      inFlight.delete(key);
+    } else {
+      inFlight.set(key, next);
     }
   }
 
-  function inspect(req) {
+  function evictOldestUnlocked(count, nowMs) {
+    const unlocked = [];
+    for (const [key, timestamps] of failures) {
+      if (pruneTimestamps(timestamps, nowMs).length < max) {
+        unlocked.push(key);
+      }
+    }
+
+    let removed = 0;
+    for (const key of unlocked) {
+      if (removed >= count) {
+        break;
+      }
+      failures.delete(key);
+      removed += 1;
+    }
+
+    return removed;
+  }
+
+  function ensureCapacity(key, nowMs) {
+    if (failures.has(key) || failures.size < maxKeys) {
+      return true;
+    }
+
+    pruneExpiredKeys(nowMs);
+    if (failures.size < maxKeys) {
+      return true;
+    }
+
+    evictOldestUnlocked(failures.size - maxKeys + 1, nowMs);
+    return failures.size < maxKeys;
+  }
+
+  function limitedResult(key, timestamps, nowMs) {
+    const retryAfter = timestamps.length > 0
+      ? Math.max(1, Math.ceil((timestamps[0] + windowMs - nowMs) / 1000))
+      : 1;
+    return { limited: true, retryAfter, key };
+  }
+
+  function inspect(req, { reserve = false } = {}) {
     const key = clientKey(req);
     const nowMs = now();
     const timestamps = pruneTimestamps(failures.get(key) || [], nowMs);
@@ -109,15 +164,19 @@ export function createLoginRateLimiter({
       }
     }
 
-    if (timestamps.length >= max) {
-      return {
-        limited: true,
-        retryAfter: Math.max(1, Math.ceil((timestamps[0] + windowMs - nowMs) / 1000)),
-        key,
-      };
+    if (timestamps.length >= max || timestamps.length + inFlightCount(key) >= max) {
+      return limitedResult(key, timestamps, nowMs);
+    }
+
+    if (reserve) {
+      addInFlight(key, 1);
     }
 
     return { limited: false, retryAfter: 0, key };
+  }
+
+  function begin(req) {
+    return inspect(req, { reserve: true });
   }
 
   function recordFailure(req) {
@@ -129,11 +188,8 @@ export function createLoginRateLimiter({
       timestamps = timestamps.slice(-max);
     }
 
-    if (!failures.has(key) && failures.size >= maxKeys) {
-      pruneExpiredKeys(nowMs);
-      if (failures.size >= maxKeys) {
-        evictOldest(failures.size - maxKeys + 1);
-      }
+    if (!ensureCapacity(key, nowMs)) {
+      return key;
     }
 
     failures.set(key, timestamps);
@@ -144,8 +200,21 @@ export function createLoginRateLimiter({
     failures.delete(clientKey(req));
   }
 
+  function complete(req, outcome = "release") {
+    addInFlight(clientKey(req), -1);
+    if (outcome === "success") {
+      recordSuccess(req);
+      return;
+    }
+    if (outcome === "failure") {
+      recordFailure(req);
+    }
+  }
+
   return {
-    inspect,
+    inspect: (req) => inspect(req),
+    begin,
+    complete,
     recordFailure,
     recordSuccess,
     clientKey,
@@ -154,6 +223,7 @@ export function createLoginRateLimiter({
     windowMs,
     maxKeys,
     trustProxy,
+    trustProxyHops,
   };
 }
 
@@ -166,6 +236,14 @@ export function resetLoginRateLimiter(options) {
 
 export function inspectLoginRateLimit(req) {
   return loginRateLimiter.inspect(req);
+}
+
+export function beginLoginAttempt(req) {
+  return loginRateLimiter.begin(req);
+}
+
+export function completeLoginAttempt(req, outcome) {
+  loginRateLimiter.complete(req, outcome);
 }
 
 export function recordLoginFailure(req) {

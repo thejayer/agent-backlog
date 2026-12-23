@@ -156,15 +156,24 @@ export function getPreviousAccessToken() {
 
   const viewerToken = configuredViewerToken();
   if (viewerToken && previousToken === viewerToken) {
+    logAuthMessageOnce(
+      "Ignoring MANAGE_AUTH_TOKEN_PREVIOUS: MANAGE_AUTH_TOKEN_PREVIOUS (must differ from MANAGE_VIEWER_TOKEN)",
+    );
     return "";
   }
 
   if (process.env.MANAGE_OPERATOR_TOKEN && previousToken === process.env.MANAGE_OPERATOR_TOKEN) {
+    logAuthMessageOnce(
+      "Ignoring MANAGE_AUTH_TOKEN_PREVIOUS: MANAGE_AUTH_TOKEN_PREVIOUS (must differ from MANAGE_OPERATOR_TOKEN)",
+    );
     return "";
   }
 
   const operatorToken = getOperatorAccessToken();
   if (operatorToken && previousToken === operatorToken) {
+    logAuthMessageOnce(
+      "Ignoring MANAGE_AUTH_TOKEN_PREVIOUS: MANAGE_AUTH_TOKEN_PREVIOUS (must differ from MANAGE_OPERATOR_TOKEN)",
+    );
     return "";
   }
 

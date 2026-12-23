@@ -17,6 +17,7 @@ const ENV_KEYS = [
   "MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS",
   "MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS",
   "MANAGE_TRUST_PROXY",
+  "MANAGE_TRUST_PROXY_HOPS",
 ];
 
 let savedEnv;
@@ -162,6 +163,14 @@ describe("createLoginRateLimiter", () => {
     expect(fallback.max).toBe(10);
     expect(fallback.windowMs).toBe(900_000);
     expect(fallback.maxKeys).toBe(10_000);
+
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX = "2.9";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS = "1e3";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS = "10abc";
+    const partial = createLoginRateLimiter();
+    expect(partial.max).toBe(10);
+    expect(partial.windowMs).toBe(900_000);
+    expect(partial.maxKeys).toBe(10_000);
   });
 
   it("normalizes IPv4-mapped IPv6 addresses", () => {
@@ -180,9 +189,63 @@ describe("createLoginRateLimiter", () => {
 
     process.env.MANAGE_TRUST_PROXY = "true";
     const trusted = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
-    trusted.recordFailure(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.9, 10.0.0.1" } }));
-    expect(trusted.inspect(reqFor("10.0.0.8", { headers: { "x-forwarded-for": "198.51.100.9" } })).limited).toBe(true);
-    expect(trusted.inspect(reqFor("10.0.0.8", { headers: { "x-forwarded-for": "198.51.100.10" } })).limited).toBe(false);
+    trusted.recordFailure(reqFor("10.0.0.1", {
+      headers: { "x-forwarded-for": "198.51.100.9, 203.0.113.7" },
+    }));
+    expect(trusted.inspect(reqFor("10.0.0.8", {
+      headers: { "x-forwarded-for": "198.51.100.10, 203.0.113.7" },
+    })).limited).toBe(true);
+    expect(trusted.inspect(reqFor("10.0.0.8", {
+      headers: { "x-forwarded-for": "203.0.113.7, 198.51.100.10" },
+    })).limited).toBe(false);
+  });
+
+  it("does not let a spoofed leftmost X-Forwarded-For entry bypass a trusted proxy", () => {
+    const limiter = createLoginRateLimiter({
+      max: 1,
+      windowMs: 60_000,
+      now: () => 5_000,
+      trustProxy: true,
+    });
+    limiter.recordFailure(reqFor("10.0.0.1", {
+      headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.7" },
+    }));
+    expect(limiter.inspect(reqFor("10.0.0.1", {
+      headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.7" },
+    })).limited).toBe(true);
+  });
+
+  it("reserves in-flight login attempts so concurrent bodies cannot exceed the max", () => {
+    const limiter = createLoginRateLimiter({ max: 2, windowMs: 60_000, now: () => 1_000 });
+    const req = reqFor("192.0.2.50");
+
+    expect(limiter.begin(req).limited).toBe(false);
+    expect(limiter.begin(req).limited).toBe(false);
+    expect(limiter.begin(req).limited).toBe(true);
+
+    limiter.complete(req, "failure");
+    limiter.complete(req, "failure");
+    expect(limiter.inspect(req).limited).toBe(true);
+  });
+
+  it("evicts unlocked keys before lockouts when the map is full", () => {
+    const limiter = createLoginRateLimiter({
+      max: 2,
+      windowMs: 60_000,
+      maxKeys: 3,
+      now: () => 5_000,
+    });
+    const locked = reqFor("10.0.0.1");
+    limiter.recordFailure(locked);
+    limiter.recordFailure(locked);
+    expect(limiter.inspect(locked).limited).toBe(true);
+
+    limiter.recordFailure(reqFor("10.0.0.2"));
+    limiter.recordFailure(reqFor("10.0.0.3"));
+    limiter.recordFailure(reqFor("10.0.0.4"));
+
+    expect(limiter.size()).toBeLessThanOrEqual(3);
+    expect(limiter.inspect(locked).limited).toBe(true);
   });
 });
 
@@ -229,6 +292,47 @@ describe("POST /api/auth/login rate limit", () => {
     expect(get.status).toBe(405);
     const fail = await loginRequest();
     expect(fail.status).toBe(401);
+  });
+
+  it("rate-limits overlapping login bodies from one IP", async () => {
+    resetLoginRateLimiter({ max: 2, windowMs: 60_000, now: () => 1_000 });
+
+    function startHeldLogin() {
+      let release;
+      const released = new Promise((resolve) => {
+        release = resolve;
+      });
+      const res = {
+        statusCode: 0,
+        headers: {},
+        body: "",
+        setHeader(name, value) {
+          this.headers[String(name).toLowerCase()] = value;
+        },
+        end(body = "") {
+          this.body = body;
+        },
+      };
+      const req = {
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { "content-type": "application/json" },
+        socket: { remoteAddress: "203.0.113.10" },
+        async *[Symbol.asyncIterator]() {
+          await released;
+          yield Buffer.from(JSON.stringify({ token: "wrong-token" }));
+        },
+      };
+      const pending = routeManageRequest(req, res, "http://127.0.0.1").then(() => res.statusCode);
+      return { release, pending };
+    }
+
+    const held = [startHeldLogin(), startHeldLogin(), startHeldLogin(), startHeldLogin()];
+    await Promise.resolve();
+    for (const job of held) job.release();
+    const statuses = await Promise.all(held.map((job) => job.pending));
+    expect(statuses.filter((status) => status === 401)).toHaveLength(2);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(2);
   });
 });
 

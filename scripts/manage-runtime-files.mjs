@@ -6,7 +6,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultRoot = path.resolve(currentDir, "..");
 const entryRel = "manage/server.mjs";
-const RELATIVE_IMPORT = /(?:from\s+|import\s*\(\s*)["'](\.[^"']+)["']/g;
+const RELATIVE_IMPORT = /(?:from\s+|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g;
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+}
 
 function posixRelative(from, to) {
   return path.relative(from, to).split(path.sep).join("/");
@@ -42,7 +48,7 @@ export function listManageRuntimeFiles(root = defaultRoot) {
     seen.add(rel);
     files.push(rel);
 
-    const source = fs.readFileSync(file, "utf8");
+    const source = stripJsComments(fs.readFileSync(file, "utf8"));
     for (const match of source.matchAll(RELATIVE_IMPORT)) {
       const resolved = resolveSpecifier(file, match[1]);
       const resolvedRel = posixRelative(resolvedRoot, resolved);

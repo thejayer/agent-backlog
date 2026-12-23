@@ -214,8 +214,11 @@ Roles: **operator/admin** (full), **viewer** (`workspace:view`), **agent**
 - `POST /api/auth/login` is rate-limited per client IP (default 10 failures per
   15 minutes; `MANAGE_LOGIN_RATE_LIMIT_MAX`, `MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS`).
   The limiter uses `req.socket.remoteAddress` and does not trust
-  `X-Forwarded-For` unless `MANAGE_TRUST_PROXY=true`. Behind a reverse proxy
-  without that opt-in, all clients share the proxy's IP.
+  `X-Forwarded-For` unless `MANAGE_TRUST_PROXY=true`. When that opt-in is on,
+  the key is the right-most address by default (the hop the trusted proxy
+  appended; `MANAGE_TRUST_PROXY_HOPS` counts from the right). Overwriting
+  proxies still work; appending proxies should keep the default of 1 hop.
+  Behind a reverse proxy without the opt-in, all clients share the proxy's IP.
 - In production the server **refuses to start** if `MANAGE_AUTH_TOKEN` or
   `MANAGE_AUTH_SECRET` is missing, or if the operator, agent, or viewer tokens
   collide.

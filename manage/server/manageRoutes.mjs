@@ -296,6 +296,7 @@ async function handleRoute(req, res, baseUrl) {
       return true;
     }
 
+    const reservedKey = limited.key;
     let outcome = "release";
     try {
       const body = await readJsonBody(req);
@@ -311,7 +312,7 @@ async function handleRoute(req, res, baseUrl) {
       sendJson(res, 200, { authenticated: true });
       return true;
     } finally {
-      completeLoginAttempt(req, outcome);
+      completeLoginAttempt(req, outcome, reservedKey);
     }
   }
 

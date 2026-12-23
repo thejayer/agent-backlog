@@ -234,21 +234,28 @@ export function createLoginRateLimiter({
     failures.delete(clientKey(req));
   }
 
-  function complete(req, outcome = "release") {
+  function complete(req, outcome = "release", key) {
     const attempt = req ? attempts.get(req) : undefined;
-    if (!attempt || attempt.completed) {
+    if (attempt?.completed) {
       return;
     }
-    attempt.completed = true;
 
-    const key = attempt.key;
-    addInFlight(key, -1);
+    const resolvedKey = attempt?.key || key;
+    if (!resolvedKey) {
+      return;
+    }
+
+    if (req) {
+      attempts.set(req, { key: resolvedKey, completed: true });
+    }
+
+    addInFlight(resolvedKey, -1);
     if (outcome === "success") {
-      failures.delete(key);
+      failures.delete(resolvedKey);
       return;
     }
     if (outcome === "failure") {
-      recordFailureForKey(key);
+      recordFailureForKey(resolvedKey);
     }
   }
 
@@ -259,6 +266,7 @@ export function createLoginRateLimiter({
     recordFailure,
     recordSuccess,
     clientKey,
+    inFlightCount,
     size: () => failures.size,
     max,
     windowMs,
@@ -283,8 +291,8 @@ export function beginLoginAttempt(req) {
   return loginRateLimiter.begin(req);
 }
 
-export function completeLoginAttempt(req, outcome) {
-  loginRateLimiter.complete(req, outcome);
+export function completeLoginAttempt(req, outcome, key) {
+  loginRateLimiter.complete(req, outcome, key);
 }
 
 export function recordLoginFailure(req) {

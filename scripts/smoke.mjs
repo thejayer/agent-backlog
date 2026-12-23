@@ -6,6 +6,7 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
@@ -134,6 +135,53 @@ try {
 
   const malformed = await fetch(`${base}/%E0%A4%A`);
   check("malformed encoding returns 400 with security headers", malformed.status === 400 && hasBaselineSecurityHeaders(malformed));
+
+  function rawGet(requestPath) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: "127.0.0.1",
+        port: Number(PORT),
+        path: requestPath,
+        method: "GET",
+      }, (res) => {
+        res.resume();
+        resolve({
+          status: res.statusCode,
+          cacheControl: res.headers["cache-control"] || null,
+          headers: res.headers,
+        });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  const oddSensitivePaths = [
+    "/x/../api/work-items",
+    "/./api/work-items",
+    "/%2e%2e/api/work-items",
+    "/x/%2e%2e/api/work-items",
+    "/x/..\\api/work-items",
+    "/x/../agent/TASK-101.md",
+    "//api/health",
+    "/API/health",
+    "/%61pi/health",
+    "/api%2Fhealth",
+    "/%2Fapi",
+    "/%ZZ",
+  ];
+  let oddPathsNoStore = true;
+  for (const requestPath of oddSensitivePaths) {
+    const odd = await rawGet(requestPath);
+    if (odd.cacheControl !== "no-store") {
+      oddPathsNoStore = false;
+      console.log(`FAIL  odd path ${requestPath} cache-control=${odd.cacheControl}`);
+    }
+  }
+  check("dot-segment and encoded API/agent paths are no-store", oddPathsNoStore);
+
+  const staticAsset = await rawGet("/");
+  check("GET / still has no cache-control", staticAsset.cacheControl == null);
 
   const agentLogin = await fetch(`${base}/api/auth/login`, {
     method: "POST",

@@ -31,6 +31,29 @@ export function manageRequestPathname(req) {
   return normalizeManagePathForHeaders(req).pathname;
 }
 
+function decodeManagePath(raw) {
+  let current = raw;
+  let suspicious = false;
+
+  for (let i = 0; i < 5; i += 1) {
+    try {
+      const next = decodeURIComponent(current);
+      if (next === current) {
+        if (current.includes("%")) {
+          suspicious = true;
+        }
+        break;
+      }
+      current = next;
+    } catch {
+      suspicious = true;
+      break;
+    }
+  }
+
+  return { value: current, suspicious };
+}
+
 export function normalizeManagePathForHeaders(req) {
   let raw = String(req?.url || "/");
   let suspicious = false;
@@ -49,12 +72,9 @@ export function normalizeManagePathForHeaders(req) {
   }
 
   raw = raw.replace(/^\/+/, "/") || "/";
-
-  try {
-    raw = decodeURIComponent(raw);
-  } catch {
-    suspicious = true;
-  }
+  const decoded = decodeManagePath(raw);
+  suspicious = suspicious || decoded.suspicious;
+  raw = decoded.value;
 
   raw = raw.replaceAll("\\", "/").replace(/^\/+/, "/") || "/";
   raw = path.posix.normalize(raw);

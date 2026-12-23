@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie, hasValidLoginToken } from "./auth.mjs";
 import {
+  completeLoginAttempt,
   createLoginRateLimiter,
   inspectLoginRateLimit,
   normalizeClientIp,
@@ -292,10 +293,13 @@ describe("createLoginRateLimiter", () => {
   it("releases the reserved key even if the socket address is gone", () => {
     const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
     const req = reqFor("192.0.2.77");
-    expect(limiter.begin(req).limited).toBe(false);
+    const begun = limiter.begin(req);
+    expect(begun.limited).toBe(false);
+    expect(begun.key).toBe("192.0.2.77");
     req.socket.remoteAddress = null;
-    limiter.complete(req, "release");
-    limiter.complete(req, "release");
+    limiter.complete(req, "release", begun.key);
+    limiter.complete(req, "release", begun.key);
+    expect(limiter.inFlightCount("192.0.2.77")).toBe(0);
     expect(limiter.inspect(reqFor("192.0.2.77")).limited).toBe(false);
     expect(limiter.begin(reqFor("192.0.2.77")).limited).toBe(false);
   });
@@ -429,7 +433,7 @@ describe("POST /api/auth/login rate limit", () => {
   });
 
   it("does not permanently lock out an IP after oversized login bodies", async () => {
-    resetLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
+    const limiter = resetLoginRateLimiter({ max: 10, windowMs: 60_000, now: () => 1_000 });
 
     async function oversizedLogin() {
       const req = {
@@ -457,10 +461,23 @@ describe("POST /api/auth/login rate limit", () => {
       return res.statusCode;
     }
 
-    expect(await oversizedLogin()).toBe(413);
-    expect(await oversizedLogin()).toBe(413);
+    const statuses = [];
+    for (let i = 0; i < limiter.max; i += 1) {
+      statuses.push(await oversizedLogin());
+    }
+    expect(statuses.every((status) => status === 413)).toBe(true);
+    expect(limiter.inFlightCount("203.0.113.10")).toBe(0);
+
     const valid = await loginRequest({ token: "operator-token" });
     expect(valid.status).toBe(200);
+
+    const extra = reqFor("203.0.113.10");
+    const begun = limiter.begin(extra);
+    expect(begun.limited).toBe(false);
+    limiter.complete(extra, "release", begun.key);
+    limiter.complete(extra, "release", begun.key);
+    completeLoginAttempt(extra, "release", begun.key);
+    expect(limiter.inFlightCount("203.0.113.10")).toBe(0);
   });
 });
 

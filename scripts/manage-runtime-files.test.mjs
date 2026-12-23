@@ -107,6 +107,23 @@ describe("listManageRuntimeFiles", () => {
     expect(() => listManageRuntimeFiles(dir)).toThrow(/symlinks/);
   });
 
+  it("includes files reached only via export-statement dynamic imports", () => {
+    const dir = makeFixture({
+      "manage/server.mjs": `
+        export default function load() { return import("./lazy.mjs"); }
+        export const other = () => import("./lazy2.mjs");
+      `,
+      "manage/lazy.mjs": "export default 1;\n",
+      "manage/lazy2.mjs": "export default 1;\n",
+    });
+
+    expect(listManageRuntimeFiles(dir)).toEqual([
+      "manage/lazy.mjs",
+      "manage/lazy2.mjs",
+      "manage/server.mjs",
+    ]);
+  });
+
   it("throws when a runtime path walks through a symlinked directory", () => {
     const dir = makeFixture({
       "manage/server.mjs": 'import "./linked/leaf.mjs";\n',

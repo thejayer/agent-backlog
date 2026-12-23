@@ -128,6 +128,8 @@ describe("applyManageSecurityHeaders", () => {
       "//api/health",
       "/%61pi/health",
       "/api%2Fhealth",
+      "/%2Fapi",
+      "/%2Fapi/health",
       "/api/health?x=1#y",
       "/x/../api/work-items",
       "/./api/work-items",
@@ -135,18 +137,21 @@ describe("applyManageSecurityHeaders", () => {
       "/x/%2e%2e/api/work-items",
       "/x/..\\api/work-items",
       "/x/../agent/TASK-101.md",
+      "/%252e%252e/api/work-items",
+      "/%ZZ",
+      "/%E0%A4%A",
     ]) {
       const res = headerRes();
       applyManageSecurityHeaders({ url }, res);
       expect(res.headers["cache-control"], url).toBe("no-store");
     }
 
+    const home = headerRes();
+    applyManageSecurityHeaders({ url: "/" }, home);
+    expect(home.headers["cache-control"]).toBeUndefined();
+
     const asset = headerRes();
     applyManageSecurityHeaders({ url: "/assets/app.js" }, asset);
     expect(asset.headers["cache-control"]).toBeUndefined();
-
-    const malformed = headerRes();
-    applyManageSecurityHeaders({ url: "/%E0%A4%A" }, malformed);
-    expect(malformed.headers["cache-control"]).toBe("no-store");
   });
 });

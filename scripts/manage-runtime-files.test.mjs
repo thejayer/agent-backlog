@@ -97,6 +97,23 @@ describe("listManageRuntimeFiles", () => {
     expect(() => listManageRuntimeFiles(dir)).toThrow(/escapes the repository/);
   });
 
+  it("allows in-repo directories whose names start with ..", () => {
+    const dir = makeFixture({
+      "manage/server.mjs": `
+        import "./..foo/y.mjs";
+        import "../..foo/z.mjs";
+      `,
+      "manage/..foo/y.mjs": "export default 1;\n",
+      "..foo/z.mjs": "export default 1;\n",
+    });
+
+    expect(listManageRuntimeFiles(dir)).toEqual([
+      "..foo/z.mjs",
+      "manage/..foo/y.mjs",
+      "manage/server.mjs",
+    ]);
+  });
+
   it("throws when a runtime file is a symlink", () => {
     const dir = makeFixture({
       "manage/server.mjs": 'import "./linked.mjs";\n',

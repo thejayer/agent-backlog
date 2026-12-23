@@ -11,6 +11,11 @@ function posixRelative(from, to) {
   return path.relative(from, to).split(path.sep).join("/");
 }
 
+function pathEscapesRepository(rel) {
+  const normalized = String(rel || "").split(path.sep).join("/");
+  return normalized === ".." || normalized.startsWith("../") || path.isAbsolute(rel);
+}
+
 function resolveSpecifier(fromFile, specifier) {
   const withExt = path.extname(specifier) ? specifier : `${specifier}.mjs`;
   return path.resolve(path.dirname(fromFile), withExt);
@@ -361,7 +366,7 @@ function assertNoSymlinksAlongPath(absPath, root) {
   const resolvedRoot = path.resolve(root);
   const resolvedFile = path.resolve(absPath);
   const rel = path.relative(resolvedRoot, resolvedFile);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (pathEscapesRepository(rel)) {
     throw new Error(`Runtime import escapes the repository: ${rel}`);
   }
 
@@ -387,7 +392,7 @@ export function listManageRuntimeFiles(root = defaultRoot) {
       continue;
     }
 
-    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    if (pathEscapesRepository(rel)) {
       throw new Error(`Runtime import escapes the repository: ${rel}`);
     }
 
@@ -404,7 +409,7 @@ export function listManageRuntimeFiles(root = defaultRoot) {
       const resolved = resolveSpecifier(file, specifier);
       const resolvedRel = posixRelative(resolvedRoot, resolved);
 
-      if (resolvedRel.startsWith("..") || path.isAbsolute(resolvedRel)) {
+      if (pathEscapesRepository(resolvedRel)) {
         throw new Error(`Runtime import escapes the repository: ${specifier}`);
       }
 

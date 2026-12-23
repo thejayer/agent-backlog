@@ -10,6 +10,7 @@ import {
   formatDateTime,
   formatRelativeTime,
   linesFromValue,
+  safeExternalUrl,
 } from "../../lib/manageFormat.mjs";
 
 export function ReviewQueue({ items, selectedKey, onSelectPacket, onUpdatePacket, onOpenPacket, onRefreshEvidence, githubState }) {
@@ -103,7 +104,7 @@ export function ReviewQueue({ items, selectedKey, onSelectPacket, onUpdatePacket
 export function ReviewCard({ item, onUpdatePacket, onOpenPacket, onRefreshEvidence, githubState }) {
   const update = item.lastAgentUpdate || {};
   const branch = update.githubBranch || item.githubBranch;
-  const prUrl = update.githubPrUrl || item.githubPrUrl;
+  const prUrl = safeExternalUrl(update.githubPrUrl || item.githubPrUrl);
   const testsRun = linesFromValue(update.testsRun);
   const filesChanged = linesFromValue(update.filesChanged);
 

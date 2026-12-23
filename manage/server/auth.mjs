@@ -99,16 +99,26 @@ function sign(value) {
 
 function parseCookies(req) {
   const header = req.headers.cookie || "";
-  return Object.fromEntries(
-    header
-      .split(";")
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const index = part.indexOf("=");
-        return index === -1 ? [part, ""] : [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
-      })
-  );
+  const entries = [];
+
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    const index = trimmed.indexOf("=");
+    const name = index === -1 ? trimmed : trimmed.slice(0, index);
+    const rawValue = index === -1 ? "" : trimmed.slice(index + 1);
+
+    try {
+      entries.push([name, decodeURIComponent(rawValue)]);
+    } catch {
+      continue;
+    }
+  }
+
+  return Object.fromEntries(entries);
 }
 
 function safeEqual(left, right) {
@@ -173,7 +183,8 @@ export function createSessionCookie(user = {}) {
 }
 
 export function clearSessionCookie() {
-  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+  const secure = secureCookieAttribute();
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
 }
 
 export function normalizeManageReturnTo(value) {

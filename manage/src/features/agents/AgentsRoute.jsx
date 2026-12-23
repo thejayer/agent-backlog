@@ -7,6 +7,7 @@ import {
   formatRelativeTime,
   leaseProgress,
   leaseSummary,
+  safeExternalUrl,
 } from "../../lib/manageFormat.mjs";
 
 export function AgentsOverview({ items, activeClaims, onOpenPacket, onRecoverRun }) {
@@ -207,7 +208,7 @@ export function RecoveryActions({ item, onRecoverRun }) {
     <>
       {actions.map((action) => {
         if (action.id === "open_context") {
-          const href = item.agentRunHealth?.context?.contextUrl;
+          const href = safeExternalUrl(item.agentRunHealth?.context?.contextUrl);
           return href ? (
             <a key={action.id} className="button secondary" href={href} target="_blank" rel="noreferrer">
               {action.label}

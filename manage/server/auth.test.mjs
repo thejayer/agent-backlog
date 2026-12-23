@@ -123,6 +123,30 @@ describe("session cookies", () => {
     process.env.MANAGE_COOKIE_SECURE = "false";
     expect(createSessionCookie()).not.toContain("Secure");
   });
+
+  it("matches createSessionCookie Secure on clearSessionCookie", () => {
+    expect(clearSessionCookie()).not.toContain("Secure");
+    process.env.MANAGE_BASE_URL = "https://board.example.com";
+    expect(clearSessionCookie()).toContain("; Secure");
+    expect(clearSessionCookie()).toContain("Max-Age=0");
+    process.env.MANAGE_COOKIE_SECURE = "false";
+    expect(clearSessionCookie()).not.toContain("Secure");
+  });
+
+  it("skips malformed cookie values instead of crashing parse", () => {
+    expect(() => getCookieSession({ headers: { cookie: "manage_session=%E0%A4%A" } })).not.toThrow();
+    expect(getCookieSession({ headers: { cookie: "manage_session=%E0%A4%A" } })).toBeNull();
+    expect(getCookieSession({ headers: { cookie: "manage_session=%c0%af; other=ok" } })).toBeNull();
+
+    const setCookie = createSessionCookie({ login: "operator" });
+    const validPair = setCookie.split(";")[0];
+    expect(getCookieSession({
+      headers: { cookie: `broken=%E0%A4%A; ${validPair}; junk=%c0%af` },
+    })).toMatchObject({
+      mode: "cookie",
+      user: expect.objectContaining({ login: "operator" }),
+    });
+  });
 });
 
 describe("OAuth state cookie", () => {

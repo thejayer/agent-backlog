@@ -1,3 +1,5 @@
+import path from "node:path";
+
 export const MANAGE_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -54,7 +56,11 @@ export function normalizeManagePathForHeaders(req) {
     suspicious = true;
   }
 
-  raw = raw.replace(/^\/+/, "/") || "/";
+  raw = raw.replaceAll("\\", "/").replace(/^\/+/, "/") || "/";
+  raw = path.posix.normalize(raw);
+  if (!raw.startsWith("/")) {
+    raw = `/${raw}`;
+  }
 
   return {
     pathname: String(raw || "/").toLowerCase() || "/",

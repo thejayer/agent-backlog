@@ -219,6 +219,8 @@ Roles: **operator/admin** (full), **viewer** (`workspace:view`), **agent**
   appended; `MANAGE_TRUST_PROXY_HOPS` counts from the right). Overwriting
   proxies still work; appending proxies should keep the default of 1 hop.
   Behind a reverse proxy without the opt-in, all clients share the proxy's IP.
+  Concurrent in-flight login POSTs from one key count toward the limit, so
+  several legitimate sign-ins at the same moment can get a brief `429`.
 - In production the server **refuses to start** if `MANAGE_AUTH_TOKEN` or
   `MANAGE_AUTH_SECRET` is missing, or if the operator, agent, or viewer tokens
   collide.

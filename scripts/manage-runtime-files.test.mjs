@@ -46,6 +46,15 @@ describe("scanRelativeModuleSpecifiers", () => {
     expect(() => scanRelativeModuleSpecifiers("import(`./foo/${x}`)"))
       .toThrow(/interpolated dynamic import/);
   });
+
+  it("finds dynamic imports inside export statements", () => {
+    expect(scanRelativeModuleSpecifiers("export default function(){ return import(\"./lazy.mjs\"); }"))
+      .toEqual(["./lazy.mjs"]);
+    expect(scanRelativeModuleSpecifiers("export default () => import(\"./lazy2.mjs\")"))
+      .toEqual(["./lazy2.mjs"]);
+    expect(scanRelativeModuleSpecifiers("export const load = () => import(\"./lazy3.mjs\");"))
+      .toEqual(["./lazy3.mjs"]);
+  });
 });
 
 describe("listManageRuntimeFiles", () => {
@@ -94,6 +103,18 @@ describe("listManageRuntimeFiles", () => {
       "manage/real.mjs": "export default 1;\n",
     });
     fs.symlinkSync("real.mjs", path.join(dir, "manage/linked.mjs"));
+
+    expect(() => listManageRuntimeFiles(dir)).toThrow(/symlinks/);
+  });
+
+  it("throws when a runtime path walks through a symlinked directory", () => {
+    const dir = makeFixture({
+      "manage/server.mjs": 'import "./linked/leaf.mjs";\n',
+    });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "manage-runtime-outside-"));
+    fixtures.push(outside);
+    fs.writeFileSync(path.join(outside, "leaf.mjs"), "export default 1;\n");
+    fs.symlinkSync(outside, path.join(dir, "manage/linked"));
 
     expect(() => listManageRuntimeFiles(dir)).toThrow(/symlinks/);
   });

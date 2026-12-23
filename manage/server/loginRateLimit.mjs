@@ -69,6 +69,7 @@ export function createLoginRateLimiter({
 } = {}) {
   const failures = new Map();
   const inFlight = new Map();
+  const attempts = new WeakMap();
 
   function clientKey(req) {
     if (trustProxy) {
@@ -202,11 +203,14 @@ export function createLoginRateLimiter({
   }
 
   function begin(req) {
-    return inspect(req, { reserve: true });
+    const result = inspect(req, { reserve: true });
+    if (!result.limited && req) {
+      attempts.set(req, { key: result.key, completed: false });
+    }
+    return result;
   }
 
-  function recordFailure(req) {
-    const key = clientKey(req);
+  function recordFailureForKey(key) {
     const nowMs = now();
     let timestamps = pruneTimestamps(failures.get(key) || [], nowMs);
     timestamps.push(nowMs);
@@ -222,18 +226,29 @@ export function createLoginRateLimiter({
     return key;
   }
 
+  function recordFailure(req) {
+    return recordFailureForKey(clientKey(req));
+  }
+
   function recordSuccess(req) {
     failures.delete(clientKey(req));
   }
 
   function complete(req, outcome = "release") {
-    addInFlight(clientKey(req), -1);
+    const attempt = req ? attempts.get(req) : undefined;
+    if (!attempt || attempt.completed) {
+      return;
+    }
+    attempt.completed = true;
+
+    const key = attempt.key;
+    addInFlight(key, -1);
     if (outcome === "success") {
-      recordSuccess(req);
+      failures.delete(key);
       return;
     }
     if (outcome === "failure") {
-      recordFailure(req);
+      recordFailureForKey(key);
     }
   }
 

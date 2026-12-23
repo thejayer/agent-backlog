@@ -276,15 +276,28 @@ describe("createLoginRateLimiter", () => {
 
   it("reserves in-flight login attempts so concurrent bodies cannot exceed the max", () => {
     const limiter = createLoginRateLimiter({ max: 2, windowMs: 60_000, now: () => 1_000 });
-    const req = reqFor("192.0.2.50");
+    const first = reqFor("192.0.2.50");
+    const second = reqFor("192.0.2.50");
+    const third = reqFor("192.0.2.50");
 
-    expect(limiter.begin(req).limited).toBe(false);
-    expect(limiter.begin(req).limited).toBe(false);
-    expect(limiter.begin(req).limited).toBe(true);
+    expect(limiter.begin(first).limited).toBe(false);
+    expect(limiter.begin(second).limited).toBe(false);
+    expect(limiter.begin(third).limited).toBe(true);
 
-    limiter.complete(req, "failure");
-    limiter.complete(req, "failure");
-    expect(limiter.inspect(req).limited).toBe(true);
+    limiter.complete(first, "failure");
+    limiter.complete(second, "failure");
+    expect(limiter.inspect(reqFor("192.0.2.50")).limited).toBe(true);
+  });
+
+  it("releases the reserved key even if the socket address is gone", () => {
+    const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
+    const req = reqFor("192.0.2.77");
+    expect(limiter.begin(req).limited).toBe(false);
+    req.socket.remoteAddress = null;
+    limiter.complete(req, "release");
+    limiter.complete(req, "release");
+    expect(limiter.inspect(reqFor("192.0.2.77")).limited).toBe(false);
+    expect(limiter.begin(reqFor("192.0.2.77")).limited).toBe(false);
   });
 
   it("evicts unlocked keys before lockouts when the map is full", () => {
@@ -413,6 +426,41 @@ describe("POST /api/auth/login rate limit", () => {
     const statuses = await Promise.all(held.map((job) => job.pending));
     expect(statuses.filter((status) => status === 401)).toHaveLength(2);
     expect(statuses.filter((status) => status === 429)).toHaveLength(2);
+  });
+
+  it("does not permanently lock out an IP after oversized login bodies", async () => {
+    resetLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
+
+    async function oversizedLogin() {
+      const req = {
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { "content-type": "application/json" },
+        socket: { remoteAddress: "203.0.113.10" },
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.alloc(1_000_001, 97);
+          req.socket.remoteAddress = null;
+        },
+      };
+      const res = {
+        statusCode: 0,
+        headers: {},
+        body: "",
+        setHeader(name, value) {
+          this.headers[String(name).toLowerCase()] = value;
+        },
+        end(body = "") {
+          this.body = body;
+        },
+      };
+      await routeManageRequest(req, res, "http://127.0.0.1");
+      return res.statusCode;
+    }
+
+    expect(await oversizedLogin()).toBe(413);
+    expect(await oversizedLogin()).toBe(413);
+    const valid = await loginRequest({ token: "operator-token" });
+    expect(valid.status).toBe(200);
   });
 });
 

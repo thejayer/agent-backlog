@@ -210,6 +210,19 @@ export function scanRelativeModuleSpecifiers(source) {
     }
   }
 
+  function parseDynamicImportCall() {
+    i += 1;
+    skipWsAndComments();
+    const next = peek();
+    if (next === "'" || next === "\"") {
+      collectSpecifier(readQuoted(next));
+    } else if (next === "`") {
+      const template = skipTemplate();
+      collectSpecifier(template.raw, { interpolated: template.interpolated });
+    }
+    lastSignificant = ")";
+  }
+
   function parseImportOrExport(kind) {
     skipWsAndComments();
     const ch = peek();
@@ -220,16 +233,7 @@ export function scanRelativeModuleSpecifiers(source) {
     }
 
     if (kind === "import" && ch === "(") {
-      i += 1;
-      skipWsAndComments();
-      const next = peek();
-      if (next === "'" || next === "\"") {
-        collectSpecifier(readQuoted(next));
-      } else if (next === "`") {
-        const template = skipTemplate();
-        collectSpecifier(template.raw, { interpolated: template.interpolated });
-      }
-      lastSignificant = ")";
+      parseDynamicImportCall();
       return;
     }
 
@@ -284,6 +288,13 @@ export function scanRelativeModuleSpecifiers(source) {
         if (ident === "from" && depth === 0) {
           parseFromSpecifier();
           return;
+        }
+        if (ident === "import") {
+          skipWsAndComments();
+          if (peek() === "(") {
+            parseDynamicImportCall();
+          }
+          continue;
         }
         continue;
       }
@@ -346,6 +357,22 @@ function assertNotSymlink(absPath, label) {
   }
 }
 
+function assertNoSymlinksAlongPath(absPath, root) {
+  const resolvedRoot = path.resolve(root);
+  const resolvedFile = path.resolve(absPath);
+  const rel = path.relative(resolvedRoot, resolvedFile);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Runtime import escapes the repository: ${rel}`);
+  }
+
+  let current = resolvedRoot;
+  const parts = rel.split(path.sep).filter(Boolean);
+  for (const part of parts) {
+    current = path.join(current, part);
+    assertNotSymlink(current, posixRelative(resolvedRoot, current));
+  }
+}
+
 export function listManageRuntimeFiles(root = defaultRoot) {
   const resolvedRoot = path.resolve(root);
   const files = [];
@@ -368,7 +395,7 @@ export function listManageRuntimeFiles(root = defaultRoot) {
       throw new Error(`Runtime graph includes a test file: ${rel}`);
     }
 
-    assertNotSymlink(file, rel);
+    assertNoSymlinksAlongPath(file, resolvedRoot);
     seen.add(rel);
     files.push(rel);
 
@@ -381,7 +408,7 @@ export function listManageRuntimeFiles(root = defaultRoot) {
         throw new Error(`Runtime import escapes the repository: ${specifier}`);
       }
 
-      assertNotSymlink(resolved, resolvedRel);
+      assertNoSymlinksAlongPath(resolved, resolvedRoot);
 
       if (!seen.has(resolvedRel)) {
         queue.push(resolved);

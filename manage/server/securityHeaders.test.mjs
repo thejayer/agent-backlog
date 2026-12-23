@@ -123,7 +123,19 @@ describe("applyManageSecurityHeaders", () => {
   });
 
   it("normalizes odd paths before applying no-store", () => {
-    for (const url of ["/API/health", "//api/health", "/%61pi/health", "/api%2Fhealth", "/api/health?x=1#y"]) {
+    for (const url of [
+      "/API/health",
+      "//api/health",
+      "/%61pi/health",
+      "/api%2Fhealth",
+      "/api/health?x=1#y",
+      "/x/../api/work-items",
+      "/./api/work-items",
+      "/%2e%2e/api/work-items",
+      "/x/%2e%2e/api/work-items",
+      "/x/..\\api/work-items",
+      "/x/../agent/TASK-101.md",
+    ]) {
       const res = headerRes();
       applyManageSecurityHeaders({ url }, res);
       expect(res.headers["cache-control"], url).toBe("no-store");

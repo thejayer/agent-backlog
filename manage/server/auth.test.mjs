@@ -11,10 +11,15 @@ import {
   getGithubOAuthStatus,
   getMissingProductionAuthConfig,
   getOperatorAccessToken,
+  getPreviousAccessToken,
   getSession,
+  resetAuthLogState,
+  getViewerAccessToken,
   authorizeWorkItemCompletion,
+  bearerTokenFromRequest,
   hasValidBearer,
   hasValidLoginToken,
+  hasValidViewerBearer,
   hasValidOAuthState,
   normalizeManageReturnTo,
   readOAuthState,
@@ -28,6 +33,8 @@ const ENV_KEYS = [
   "MANAGE_AUTH_TOKEN",
   "MANAGE_ADMIN_TOKEN",
   "MANAGE_OPERATOR_TOKEN",
+  "MANAGE_VIEWER_TOKEN",
+  "MANAGE_AUTH_TOKEN_PREVIOUS",
   "MANAGE_COOKIE_SECURE",
   "MANAGE_BASE_URL",
   "NODE_ENV",
@@ -46,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  resetAuthLogState();
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -425,5 +433,246 @@ describe("authorizeWorkItemCompletion", () => {
 
   it("requires a session", () => {
     expect(() => authorizeWorkItemCompletion(null)).toThrow(/Authentication required/);
+  });
+
+  it("rejects a viewer session from completing packets", () => {
+    const session = { user: { role: "viewer", login: "manage-viewer" } };
+    expect(() => authorizeWorkItemCompletion(session)).toThrow(/Completion role required/);
+    expect(() => authorizeWorkItemCompletion(session, { override: true })).toThrow(/Operator role required/);
+  });
+});
+
+function bearerReq(token) {
+  return { headers: { authorization: `Bearer ${token}` } };
+}
+
+function collectedLogText(spy) {
+  return spy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+}
+
+describe("viewer bearer", () => {
+  it("maps a distinct viewer token to the viewer session and never to agent", () => {
+    process.env.MANAGE_AUTH_TOKEN = "agent-token";
+    process.env.MANAGE_OPERATOR_TOKEN = "operator-token";
+    process.env.MANAGE_VIEWER_TOKEN = "viewer-token";
+    const timingSafeEqual = vi.spyOn(crypto, "timingSafeEqual");
+
+    expect(getViewerAccessToken()).toBe("viewer-token");
+    expect(bearerTokenFromRequest(bearerReq("viewer-token"))).toBe("viewer-token");
+    expect(hasValidViewerBearer(bearerReq("viewer-token"))).toBe(true);
+    expect(hasValidBearer(bearerReq("viewer-token"))).toBe(false);
+    expect(getSession(bearerReq("viewer-token"))).toEqual({
+      mode: "token",
+      user: {
+        sub: "manage-viewer",
+        login: "manage-viewer",
+        name: "",
+        avatarUrl: "",
+        provider: "token",
+        role: "viewer",
+      },
+    });
+    expect(timingSafeEqual).toHaveBeenCalled();
+    expect(hasValidViewerBearer(bearerReq("viewer-tokeM"))).toBe(false);
+    expect(getSession(bearerReq("viewer-tokeM"))).toBeNull();
+    expect(hasValidBearer(bearerReq("agent-token"))).toBe(true);
+    expect(getSession(bearerReq("agent-token"))).toMatchObject({
+      mode: "token",
+      user: { sub: "bearer-token", role: "agent" },
+    });
+    expect(hasValidLoginToken("viewer-token")).toBe(false);
+
+    timingSafeEqual.mockRestore();
+  });
+
+  it("authenticates nothing new when the viewer token is unset or empty", () => {
+    process.env.MANAGE_AUTH_TOKEN = "agent-token";
+    expect(getViewerAccessToken()).toBe("");
+    expect(hasValidViewerBearer(bearerReq("anything"))).toBe(false);
+    expect(getSession(bearerReq("anything"))).toBeNull();
+
+    process.env.MANAGE_VIEWER_TOKEN = "";
+    expect(getViewerAccessToken()).toBe("");
+    expect(hasValidViewerBearer({ headers: { authorization: "Bearer " } })).toBe(false);
+    expect(getSession({ headers: {} })).toBeNull();
+  });
+
+  it("ignores a viewer token that matches the agent token, logs once, and mints no session", () => {
+    process.env.MANAGE_AUTH_TOKEN = "shared-token";
+    process.env.MANAGE_VIEWER_TOKEN = "shared-token";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(getViewerAccessToken()).toBe("");
+    expect(getViewerAccessToken()).toBe("");
+    expect(hasValidViewerBearer(bearerReq("shared-token"))).toBe(false);
+    expect(hasValidBearer(bearerReq("shared-token"))).toBe(false);
+    expect(getSession(bearerReq("shared-token"))).toBeNull();
+    expect(collectedLogText(warn)).toContain(
+      "Ignoring MANAGE_VIEWER_TOKEN: MANAGE_VIEWER_TOKEN (must differ from MANAGE_AUTH_TOKEN)",
+    );
+    expect(collectedLogText(warn)).not.toContain("shared-token");
+    expect(warn.mock.calls.filter((args) => String(args[0] || "").includes("Ignoring MANAGE_VIEWER_TOKEN")).length).toBe(1);
+
+    process.env.NODE_ENV = "production";
+    process.env.MANAGE_AUTH_SECRET = "prod-secret";
+    expect(getMissingProductionAuthConfig()).toContain(
+      "MANAGE_VIEWER_TOKEN (must differ from MANAGE_AUTH_TOKEN)",
+    );
+    expect(() => assertProductionAuthConfig()).toThrow(/MANAGE_VIEWER_TOKEN \(must differ from MANAGE_AUTH_TOKEN\)/);
+
+    warn.mockRestore();
+  });
+
+  it("ignores a viewer token that matches the operator token while login still works", () => {
+    process.env.MANAGE_AUTH_TOKEN = "agent-token";
+    process.env.MANAGE_OPERATOR_TOKEN = "operator-token";
+    process.env.MANAGE_VIEWER_TOKEN = "operator-token";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(getViewerAccessToken()).toBe("");
+    expect(hasValidViewerBearer(bearerReq("operator-token"))).toBe(false);
+    expect(hasValidBearer(bearerReq("operator-token"))).toBe(false);
+    expect(getSession(bearerReq("operator-token"))).toBeNull();
+    expect(hasValidLoginToken("operator-token")).toBe(true);
+    expect(collectedLogText(warn)).toContain(
+      "Ignoring MANAGE_VIEWER_TOKEN: MANAGE_VIEWER_TOKEN (must differ from MANAGE_OPERATOR_TOKEN)",
+    );
+
+    process.env.NODE_ENV = "production";
+    process.env.MANAGE_AUTH_SECRET = "prod-secret";
+    expect(getMissingProductionAuthConfig()).toContain(
+      "MANAGE_VIEWER_TOKEN (must differ from MANAGE_OPERATOR_TOKEN)",
+    );
+    expect(() => assertProductionAuthConfig()).toThrow(/MANAGE_VIEWER_TOKEN \(must differ from MANAGE_OPERATOR_TOKEN\)/);
+
+    warn.mockRestore();
+  });
+});
+
+describe("agent token rotation", () => {
+  it("accepts the current token with no notice", () => {
+    process.env.MANAGE_AUTH_TOKEN = "current-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(hasValidBearer(bearerReq("current-token"))).toBe(true);
+    expect(getSession(bearerReq("current-token"))).toMatchObject({
+      user: { sub: "bearer-token", role: "agent" },
+    });
+    expect(collectedLogText(warn)).not.toContain("MANAGE_AUTH_TOKEN_PREVIOUS");
+
+    warn.mockRestore();
+  });
+
+  it("accepts the previous token with one notice across multiple requests", () => {
+    process.env.MANAGE_AUTH_TOKEN = "current-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = bearerReq("previous-token");
+    const second = bearerReq("previous-token");
+
+    expect(getPreviousAccessToken()).toBe("previous-token");
+    expect(hasValidBearer(first)).toBe(true);
+    expect(hasValidBearer(first)).toBe(true);
+    expect(hasValidBearer(second)).toBe(true);
+    expect(getSession(second)).toMatchObject({
+      mode: "token",
+      user: { sub: "bearer-token", role: "agent" },
+    });
+
+    const noticeCalls = warn.mock.calls.filter((args) =>
+      String(args[0] || "").includes("authenticated with MANAGE_AUTH_TOKEN_PREVIOUS"),
+    );
+    expect(noticeCalls).toHaveLength(1);
+    expect(noticeCalls[0][0]).toBe(
+      "Manage agent request authenticated with MANAGE_AUTH_TOKEN_PREVIOUS; update the caller to the current token.",
+    );
+    expect(collectedLogText(warn)).not.toContain("previous-token");
+    expect(collectedLogText(warn)).not.toContain("current-token");
+
+    warn.mockRestore();
+  });
+
+  it("rejects the old token when previous is unset or empty", () => {
+    process.env.MANAGE_AUTH_TOKEN = "current-token";
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("old-token"))).toBe(false);
+
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "";
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("old-token"))).toBe(false);
+  });
+
+  it("rejects empty, missing, unrelated, and truncated bearers when both tokens are set", () => {
+    process.env.MANAGE_AUTH_TOKEN = "current-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
+
+    expect(hasValidBearer({ headers: {} })).toBe(false);
+    expect(hasValidBearer({ headers: { authorization: "Bearer" } })).toBe(false);
+    expect(hasValidBearer({ headers: { authorization: "Bearer " } })).toBe(false);
+    expect(hasValidBearer(bearerReq("other-token1"))).toBe(false);
+    expect(hasValidBearer(bearerReq("current-toke"))).toBe(false);
+    expect(hasValidBearer(bearerReq("previous-toke"))).toBe(false);
+  });
+
+  it("never treats the viewer token as agent, even when it equals an agent token", () => {
+    process.env.MANAGE_AUTH_TOKEN = "agent-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
+    process.env.MANAGE_VIEWER_TOKEN = "agent-token";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(hasValidBearer(bearerReq("agent-token"))).toBe(false);
+    expect(hasValidViewerBearer(bearerReq("agent-token"))).toBe(false);
+    expect(getSession(bearerReq("agent-token"))).toBeNull();
+
+    process.env.MANAGE_VIEWER_TOKEN = "previous-token";
+    expect(getPreviousAccessToken()).toBe("");
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("previous-token"))).toBe(false);
+    const collision = warn.mock.calls.filter((args) =>
+      String(args[0] || "").includes("Ignoring MANAGE_AUTH_TOKEN_PREVIOUS"),
+    );
+    expect(collision).toHaveLength(1);
+    expect(collision[0][0]).toContain("must differ from MANAGE_VIEWER_TOKEN");
+    expect(collectedLogText(warn)).not.toContain("previous-token");
+
+    warn.mockRestore();
+  });
+
+  it("disables previous when it equals the operator token or the effective non-production operator token", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    process.env.MANAGE_AUTH_TOKEN = "agent-token";
+    process.env.MANAGE_OPERATOR_TOKEN = "operator-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "operator-token";
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("operator-token"))).toBe(false);
+    expect(warn.mock.calls.some((args) => String(args[0] || "").includes("must differ from MANAGE_OPERATOR_TOKEN"))).toBe(true);
+
+    delete process.env.MANAGE_OPERATOR_TOKEN;
+    process.env.MANAGE_ADMIN_TOKEN = "admin-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "admin-token";
+    expect(getOperatorAccessToken()).toBe("admin-token");
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("admin-token"))).toBe(false);
+
+    delete process.env.MANAGE_ADMIN_TOKEN;
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "manage-local";
+    expect(getPreviousAccessToken()).toBe("");
+    expect(hasValidBearer(bearerReq("manage-local"))).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("does not change production config checks", () => {
+    process.env.NODE_ENV = "production";
+    process.env.MANAGE_AUTH_SECRET = "prod-secret";
+    process.env.MANAGE_AUTH_TOKEN = "prod-token";
+    process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "old-prod-token";
+    expect(getMissingProductionAuthConfig()).toEqual([]);
+    expect(() => assertProductionAuthConfig()).not.toThrow();
+
+    process.env.MANAGE_OPERATOR_TOKEN = "prod-token";
+    expect(getMissingProductionAuthConfig()).toContain(
+      "MANAGE_OPERATOR_TOKEN (must differ from MANAGE_AUTH_TOKEN)",
+    );
   });
 });

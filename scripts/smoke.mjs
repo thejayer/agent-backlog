@@ -6,9 +6,14 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
+import {
+  MANAGE_CONTENT_SECURITY_POLICY,
+  MANAGE_PERMISSIONS_POLICY,
+} from "../manage/server/securityHeaders.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = process.env.SMOKE_PORT || "4187";
@@ -101,12 +106,82 @@ try {
     throw new Error("server did not become healthy in time");
   }
 
-  const health = await (await fetch(`${base}/api/health`)).json();
+  const healthResponse = await fetch(`${base}/api/health`);
+  const health = await healthResponse.json();
   check("health reports file storage", health.ok === true && health.storage === "file");
   check("health service stays manage for existing clients", health.service === "manage");
 
+  function hasBaselineSecurityHeaders(response) {
+    return response.headers.get("x-content-type-options") === "nosniff"
+      && response.headers.get("x-frame-options") === "DENY"
+      && response.headers.get("referrer-policy") === "strict-origin-when-cross-origin"
+      && response.headers.get("content-security-policy") === MANAGE_CONTENT_SECURITY_POLICY
+      && response.headers.get("permissions-policy") === MANAGE_PERMISSIONS_POLICY
+      && response.headers.get("cross-origin-opener-policy") === "same-origin"
+      && response.headers.get("cross-origin-resource-policy") === "same-origin"
+      && response.headers.get("strict-transport-security") == null;
+  }
+
+  const home = await fetch(`${base}/`);
+  check("GET / returns security headers", hasBaselineSecurityHeaders(home));
+  check("GET / has no cache-control", home.headers.get("cache-control") == null);
+
+  const session = await fetch(`${base}/api/auth/session`);
   const unauth = await fetch(`${base}/api/work-items`);
   check("work-items requires auth (401)", unauth.status === 401);
+  check("GET /api/health is no-store", healthResponse.headers.get("cache-control") === "no-store" && hasBaselineSecurityHeaders(healthResponse));
+  check("GET /api/auth/session is no-store", session.headers.get("cache-control") === "no-store" && hasBaselineSecurityHeaders(session));
+  check("unauthenticated GET /api/work-items is no-store", unauth.status === 401 && unauth.headers.get("cache-control") === "no-store" && hasBaselineSecurityHeaders(unauth));
+
+  const malformed = await fetch(`${base}/%E0%A4%A`);
+  check("malformed encoding returns 400 with security headers", malformed.status === 400 && hasBaselineSecurityHeaders(malformed));
+
+  function rawGet(requestPath) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: "127.0.0.1",
+        port: Number(PORT),
+        path: requestPath,
+        method: "GET",
+      }, (res) => {
+        res.resume();
+        resolve({
+          status: res.statusCode,
+          cacheControl: res.headers["cache-control"] || null,
+          headers: res.headers,
+        });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  const oddSensitivePaths = [
+    "/x/../api/work-items",
+    "/./api/work-items",
+    "/%2e%2e/api/work-items",
+    "/x/%2e%2e/api/work-items",
+    "/x/..\\api/work-items",
+    "/x/../agent/TASK-101.md",
+    "//api/health",
+    "/API/health",
+    "/%61pi/health",
+    "/api%2Fhealth",
+    "/%2Fapi",
+    "/%ZZ",
+  ];
+  let oddPathsNoStore = true;
+  for (const requestPath of oddSensitivePaths) {
+    const odd = await rawGet(requestPath);
+    if (odd.cacheControl !== "no-store") {
+      oddPathsNoStore = false;
+      console.log(`FAIL  odd path ${requestPath} cache-control=${odd.cacheControl}`);
+    }
+  }
+  check("dot-segment and encoded API/agent paths are no-store", oddPathsNoStore);
+
+  const staticAsset = await rawGet("/");
+  check("GET / still has no cache-control", staticAsset.cacheControl == null);
 
   const agentLogin = await fetch(`${base}/api/auth/login`, {
     method: "POST",
@@ -554,8 +629,13 @@ try {
   const systemStatusBody = await systemStatus.json();
   check("system status surfaces GitHub freshness", systemStatusBody.githubSync?.freshness === "fresh");
 
-  const md = await (await agentAuthed("/agent/TASK-101.md")).text();
+  const mdResponse = await agentAuthed("/agent/TASK-101.md");
+  const md = await mdResponse.text();
   check("markdown packet renders", md.includes("# TASK-101") && md.includes("## Acceptance Criteria"));
+  check(
+    "authenticated GET /agent/TASK-101.md is no-store",
+    mdResponse.headers.get("cache-control") === "no-store" && hasBaselineSecurityHeaders(mdResponse),
+  );
 
   const instructions = await (await agentAuthed("/agent/instructions.md")).text();
   check("instructions are generic (no gcloud)", instructions.includes("MANAGE_AUTH_TOKEN") && !instructions.includes("gcloud"));

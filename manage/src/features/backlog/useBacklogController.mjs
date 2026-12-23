@@ -1,20 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { labelOptions, priorityOptions } from "../../data/workItems.mjs";
 import { readinessScore } from "../../lib/agentPrompt.mjs";
+import { itemLabels, normalizeLabel } from "../../lib/itemLabels.mjs";
 
-export function normalizeLabel(value) {
-  return String(value || "")
-    .trim()
-    .replace(/^#/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-export function itemLabels(item) {
-  const labels = Array.isArray(item?.labels) ? item.labels : String(item?.labels || "").split(/[,\n]/);
-  return [...new Set(labels.map(normalizeLabel).filter(Boolean))];
-}
+export { itemLabels, normalizeLabel };
 
 export function formatLabel(labelId) {
   return labelOptions.find((label) => label.id === labelId)?.label || labelId;

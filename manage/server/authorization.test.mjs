@@ -12,6 +12,7 @@ import {
 const ENV_KEYS = [
   "MANAGE_AUTH_SECRET",
   "MANAGE_AUTH_TOKEN",
+  "MANAGE_VIEWER_TOKEN",
   "MANAGE_BASE_URL",
   "MANAGE_ALLOWED_ORIGINS",
 ];
@@ -54,6 +55,17 @@ function agentRequest(method = "GET") {
     method,
     headers: { authorization: "Bearer agent-token" },
   };
+}
+
+function viewerRequest(method = "GET", token = "viewer-token") {
+  return {
+    method,
+    headers: { authorization: `Bearer ${token}` },
+  };
+}
+
+function expectDenied(req, pathname, method, pattern = /Permission denied|Method not allowed/) {
+  expect(() => authorizeManageRequest(req, { pathname, method }), `${method} ${pathname}`).toThrow(pattern);
 }
 
 describe("permission matrix", () => {
@@ -259,5 +271,95 @@ describe("browser write protection", () => {
   it("does not apply browser CSRF controls to bearer automation or safe reads", () => {
     expect(() => requireBrowserWriteProtection(agentRequest("POST"))).not.toThrow();
     expect(() => requireBrowserWriteProtection(operatorRequest({ method: "GET" }))).not.toThrow();
+  });
+});
+
+describe("viewer bearer authorization", () => {
+  beforeEach(() => {
+    process.env.MANAGE_VIEWER_TOKEN = "viewer-token";
+  });
+
+  it("allows viewer reads of the workspace GET routes", () => {
+    for (const pathname of [
+      "/api/initiatives",
+      "/api/work-items",
+      "/api/github/sync",
+      "/api/github/reconciliation",
+    ]) {
+      expect(
+        () => authorizeManageRequest(viewerRequest("GET"), { pathname, method: "GET" }),
+        pathname,
+      ).not.toThrow();
+    }
+  });
+
+  it("denies viewer writes", () => {
+    for (const [method, pathname] of [
+      ["POST", "/api/work-items"],
+      ["PATCH", "/api/work-items/TASK-101"],
+      ["POST", "/api/initiatives"],
+      ["PATCH", "/api/initiatives/initiative-1"],
+      ["POST", "/api/github/sync"],
+      ["POST", "/api/github/reconciliation"],
+      ["POST", "/api/github/link"],
+      ["POST", "/api/github/issues/import"],
+      ["POST", "/api/work-items/TASK-101/github-issue"],
+      ["POST", "/api/work-items/TASK-101/link-github"],
+      ["POST", "/api/agent/tasks/TASK-101/recovery"],
+      ["POST", "/api/agent/tasks/TASK-101/notes"],
+    ]) {
+      expectDenied(viewerRequest(method), pathname, method, /Permission denied/);
+    }
+  });
+
+  it("denies viewer access to agent routes for GET and POST", () => {
+    for (const pathname of [
+      "/api/agent/bootstrap",
+      "/api/agent/next-key",
+      "/api/agent/next",
+      "/api/agent/tasks",
+      "/api/agent/next/claim",
+      "/api/agent/tasks/TASK-101",
+      "/api/agent/tasks/TASK-101/status",
+      "/api/agent/tasks/TASK-101/claim",
+      "/api/agent/tasks/TASK-101/events",
+      "/api/agent/tasks/TASK-101/heartbeat",
+      "/api/agent/reset",
+      "/agent/instructions.md",
+      "/agent/TASK-101.md",
+    ]) {
+      expectDenied(viewerRequest("GET"), pathname, "GET");
+      expectDenied(viewerRequest("POST"), pathname, "POST");
+    }
+  });
+
+  it("denies viewer access to backups, system status, and saved views", () => {
+    for (const [method, pathname] of [
+      ["GET", "/api/system/status"],
+      ["GET", "/api/backups"],
+      ["POST", "/api/backups"],
+      ["GET", "/api/backups/export"],
+      ["POST", "/api/backups/snapshot-1/restore"],
+      ["GET", "/api/saved-views"],
+      ["POST", "/api/saved-views"],
+      ["PATCH", "/api/saved-views/saved-view-1"],
+      ["DELETE", "/api/saved-views/saved-view-1"],
+    ]) {
+      expectDenied(viewerRequest(method), pathname, method);
+    }
+  });
+
+  it("does not apply CSRF checks to the viewer bearer", () => {
+    expect(() => requireBrowserWriteProtection(viewerRequest("POST"))).not.toThrow();
+  });
+});
+
+describe("unauthenticated bearer", () => {
+  it("rejects a random bearer when the viewer token is unset", () => {
+    delete process.env.MANAGE_VIEWER_TOKEN;
+    expect(() => authorizeManageRequest(
+      { method: "GET", headers: { authorization: "Bearer random-token" } },
+      { pathname: "/api/work-items", method: "GET" },
+    )).toThrow(/Authentication required/);
   });
 });

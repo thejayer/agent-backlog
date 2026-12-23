@@ -13,6 +13,7 @@ import {
   isPublicRoute,
 } from "./auth.mjs";
 import { authorizeManageRequest, managePermissions, requireBrowserWriteProtection, roleHasPermission } from "./authorization.mjs";
+import { beginLoginAttempt, completeLoginAttempt } from "./loginRateLimit.mjs";
 import {
   ingestGithubPacketSignal,
   loadPacketRoom,
@@ -285,16 +286,34 @@ async function handleRoute(req, res, baseUrl) {
       return true;
     }
 
-    const body = await readJsonBody(req);
-
-    if (!hasValidLoginToken(body.token)) {
-      sendJson(res, 401, { error: "Invalid access token" });
+    const limited = beginLoginAttempt(req);
+    if (limited.limited) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      sendJson(res, 429, {
+        error: "Too many login attempts. Try again later.",
+        code: "LOGIN_RATE_LIMITED",
+      });
       return true;
     }
 
-    res.setHeader("Set-Cookie", createSessionCookie());
-    sendJson(res, 200, { authenticated: true });
-    return true;
+    const reservedKey = limited.key;
+    let outcome = "release";
+    try {
+      const body = await readJsonBody(req);
+
+      if (!hasValidLoginToken(body.token)) {
+        outcome = "failure";
+        sendJson(res, 401, { error: "Invalid access token" });
+        return true;
+      }
+
+      outcome = "success";
+      res.setHeader("Set-Cookie", createSessionCookie());
+      sendJson(res, 200, { authenticated: true });
+      return true;
+    } finally {
+      completeLoginAttempt(req, outcome, reservedKey);
+    }
   }
 
   if (pathname === "/api/auth/logout") {

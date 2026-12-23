@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { assertProductionAuthConfig } from "./server/auth.mjs";
 import { decodeRequestPathname, isPathInsideRoot, unhandledRequestError } from "./server/httpPath.mjs";
 import { routeManageRequest } from "./server/manageRoutes.mjs";
+import { applyManageSecurityHeaders } from "./server/securityHeaders.mjs";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = path.resolve(currentDir, "..");
@@ -61,6 +62,7 @@ function serveStatic(req, res) {
 http
   .createServer(async (req, res) => {
     try {
+      applyManageSecurityHeaders(req, res);
       if (await routeManageRequest(req, res, baseUrl)) {
         return;
       }

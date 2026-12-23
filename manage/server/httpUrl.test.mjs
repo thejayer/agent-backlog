@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { requireSafeHttpUrl } from "./httpUrl.mjs";
+import { requireSafeGithubLinks, requireSafeHttpUrl } from "./httpUrl.mjs";
 import { createWorkItem, patchWorkItem, resetWorkItems, updateTaskStatus } from "./workStore.mjs";
 
 describe("requireSafeHttpUrl", () => {
@@ -83,5 +83,71 @@ describe("workStore URL write paths", () => {
       githubPrUrl: "https://github.com/your-org/web-app/pull/101",
     });
     expect(result.workItem.githubPrUrl).toBe("https://github.com/your-org/web-app/pull/101");
+  });
+
+  it("rejects nested javascript, data, and vbscript githubLinks URLs on create and patch", async () => {
+    const unsafeLinks = {
+      bestPrUrl: "javascript:alert(1)",
+      pullRequests: [{ url: "javascript:alert(1)", number: 1, title: "xss" }],
+      issues: [{ url: "data:text/html,hi", number: 2, title: "xss" }],
+      workflowRuns: [{ url: "vbscript:MsgBox(1)", name: "ci", branch: "main" }],
+    };
+
+    await expect(createWorkItem({
+      title: "Unsafe nested links",
+      repo: "web-app",
+      githubLinks: unsafeLinks,
+    })).rejects.toMatchObject({ statusCode: 400 });
+
+    await expect(createWorkItem({
+      title: "Unsafe nested PR url",
+      repo: "web-app",
+      githubLinks: { pullRequests: [{ url: "javascript:alert(1)" }] },
+    })).rejects.toMatchObject({ statusCode: 400 });
+
+    await expect(patchWorkItem("TASK-101", {
+      githubLinks: { issues: [{ url: "data:text/html,hi" }] },
+    })).rejects.toMatchObject({ statusCode: 400 });
+
+    await expect(patchWorkItem("TASK-101", {
+      githubLinks: { workflowRuns: [{ url: "vbscript:MsgBox(1)" }] },
+    })).rejects.toMatchObject({ statusCode: 400 });
+
+    await expect(patchWorkItem("TASK-101", {
+      githubLinks: { bestPrUrl: "javascript:alert(1)" },
+    })).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("accepts nested http(s) githubLinks URLs on create and patch", async () => {
+    const safeLinks = {
+      bestPrUrl: "https://github.com/your-org/web-app/pull/101",
+      pullRequests: [{ url: "https://github.com/your-org/web-app/pull/101", number: 101, title: "Safe" }],
+      issues: [{ url: "https://github.com/your-org/web-app/issues/9", number: 9, title: "Issue" }],
+      workflowRuns: [{ url: "https://github.com/your-org/web-app/actions/runs/1", name: "ci", branch: "main" }],
+    };
+
+    const created = await createWorkItem({
+      title: "Safe nested links",
+      repo: "web-app",
+      githubLinks: safeLinks,
+    });
+    expect(created.workItem.githubLinks.bestPrUrl).toBe(safeLinks.bestPrUrl);
+    expect(created.workItem.githubLinks.pullRequests[0].url).toBe(safeLinks.pullRequests[0].url);
+    expect(created.workItem.githubLinks.issues[0].url).toBe(safeLinks.issues[0].url);
+    expect(created.workItem.githubLinks.workflowRuns[0].url).toBe(safeLinks.workflowRuns[0].url);
+
+    const patched = await patchWorkItem("TASK-101", { githubLinks: safeLinks });
+    expect(patched.workItem.githubLinks.bestPrUrl).toBe(safeLinks.bestPrUrl);
+    expect(patched.workItem.githubLinks.issues[0].url).toBe(safeLinks.issues[0].url);
+  });
+});
+
+describe("requireSafeGithubLinks", () => {
+  it("returns null for empty input and rejects non-http(s) nested URLs", () => {
+    expect(requireSafeGithubLinks(null)).toBeNull();
+    expect(requireSafeGithubLinks("")).toBeNull();
+    expect(() => requireSafeGithubLinks({ bestPrUrl: "javascript:alert(1)" })).toThrow(
+      expect.objectContaining({ statusCode: 400 }),
+    );
   });
 });

@@ -15,7 +15,7 @@ import {
   uniquePullRequests,
   workItemLinksPullRequest,
 } from "./githubLinks.mjs";
-import { requireSafeHttpUrl } from "./httpUrl.mjs";
+import { requireSafeGithubLinks, requireSafeHttpUrl } from "./httpUrl.mjs";
 import { appendPacketEvent, lifecyclePacketEvent, resetPacketEvents } from "./packetEventStore.mjs";
 import {
   createWorkItemState,
@@ -454,7 +454,7 @@ async function createWorkItemUnlocked(payload) {
     githubIssueUrl: requireSafeHttpUrl(payload.githubIssueUrl, "githubIssueUrl"),
     githubIssueNumber: payload.githubIssueNumber ? Number(payload.githubIssueNumber) : null,
     githubIssueTitle: String(payload.githubIssueTitle || "").trim(),
-    githubLinks: payload.githubLinks || null,
+    githubLinks: requireSafeGithubLinks(payload.githubLinks),
     lastGithubLinkUpdate: payload.lastGithubLinkUpdate || null,
     agent: String(payload.agent || "").trim(),
     claimedBy: "",
@@ -561,6 +561,7 @@ async function patchWorkItemUnlocked(key, updates, options = {}) {
     "githubIssueUrl",
     "githubIssueNumber",
     "githubIssueTitle",
+    "githubLinks",
     "agent",
     "claimedBy",
     "claimedAt",
@@ -607,6 +608,10 @@ async function patchWorkItemUnlocked(key, updates, options = {}) {
 
   if (Object.prototype.hasOwnProperty.call(cleaned, "relevantUrls")) {
     cleaned.relevantUrls = cleaned.relevantUrls.map((url) => requireSafeHttpUrl(url, "relevantUrls"));
+  }
+
+  if (Object.prototype.hasOwnProperty.call(cleaned, "githubLinks")) {
+    cleaned.githubLinks = requireSafeGithubLinks(cleaned.githubLinks);
   }
 
   const now = new Date().toISOString();

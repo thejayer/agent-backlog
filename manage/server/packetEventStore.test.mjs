@@ -97,6 +97,36 @@ describe("packet event store", () => {
     })).toThrow(/trusted https link/);
   });
 
+  it("rejects protocol-relative evidence URLs and allows relative and https links", () => {
+    expect(() => normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "//evil.com",
+    })).toThrow(/trusted https link/);
+
+    expect(() => normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "/\\evil.com",
+    })).toThrow(/trusted https link/);
+
+    expect(normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "/agent/TASK-717.md",
+    }).evidenceUrl).toBe("/agent/TASK-717.md");
+
+    expect(normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "https://github.com/your-org/web-app/pull/12",
+    }).evidenceUrl).toBe("https://github.com/your-org/web-app/pull/12");
+  });
+
   it("skips a malformed JSONL tail and keeps earlier events readable", async () => {
     await appendPacketEvent({
       id: "evt-good",

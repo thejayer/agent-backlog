@@ -158,6 +158,18 @@ describe("OAuth state cookie", () => {
     expect(clearOAuthStateCookie()).toContain("Max-Age=0");
   });
 
+  it("matches createOAuthStateCookie Secure on clearOAuthStateCookie", () => {
+    expect(createOAuthStateCookie("abc123")).not.toContain("Secure");
+    expect(clearOAuthStateCookie()).not.toContain("Secure");
+    process.env.MANAGE_BASE_URL = "https://board.example.com";
+    expect(createOAuthStateCookie("abc123")).toContain("; Secure");
+    expect(clearOAuthStateCookie()).toContain("; Secure");
+    expect(clearOAuthStateCookie()).toContain("Max-Age=0");
+    process.env.MANAGE_COOKIE_SECURE = "false";
+    expect(createOAuthStateCookie("abc123")).not.toContain("Secure");
+    expect(clearOAuthStateCookie()).not.toContain("Secure");
+  });
+
   it("expires after 10 minutes", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-12T12:00:00Z"));

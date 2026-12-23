@@ -227,7 +227,8 @@ export function createOAuthStateCookie(state, returnTo = "/") {
 }
 
 export function clearOAuthStateCookie() {
-  return `${OAUTH_STATE_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth/github; Max-Age=0`;
+  const secure = secureCookieAttribute();
+  return `${OAUTH_STATE_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth/github; Max-Age=0${secure}`;
 }
 
 export function hasValidOAuthState(req, state) {

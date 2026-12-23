@@ -1,10 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   MANAGE_CONTENT_SECURITY_POLICY,
+  MANAGE_PERMISSIONS_POLICY,
+  MANAGE_STRICT_TRANSPORT_SECURITY,
   applyManageSecurityHeaders,
   isSensitiveManagePath,
   manageRequestPathname,
 } from "./securityHeaders.mjs";
+
+const TRUST_PROXY = "MANAGE_TRUST_PROXY";
+const savedTrustProxy = process.env[TRUST_PROXY];
+
+afterEach(() => {
+  if (savedTrustProxy === undefined) {
+    delete process.env[TRUST_PROXY];
+  } else {
+    process.env[TRUST_PROXY] = savedTrustProxy;
+  }
+});
 
 function headerRes() {
   const headers = {};
@@ -61,18 +74,67 @@ describe("MANAGE_CONTENT_SECURITY_POLICY", () => {
 });
 
 describe("applyManageSecurityHeaders", () => {
-  it("sets the four baseline headers and no-store only on sensitive paths", () => {
+  it("sets the baseline headers and no-store only on sensitive paths", () => {
     const spa = headerRes();
     applyManageSecurityHeaders({ url: "/" }, spa);
     expect(spa.headers["x-content-type-options"]).toBe("nosniff");
     expect(spa.headers["x-frame-options"]).toBe("DENY");
     expect(spa.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
     expect(spa.headers["content-security-policy"]).toBe(MANAGE_CONTENT_SECURITY_POLICY);
+    expect(spa.headers["permissions-policy"]).toBe(MANAGE_PERMISSIONS_POLICY);
+    expect(spa.headers["cross-origin-opener-policy"]).toBe("same-origin");
+    expect(spa.headers["cross-origin-resource-policy"]).toBe("same-origin");
     expect(spa.headers["cache-control"]).toBeUndefined();
+    expect(spa.headers["strict-transport-security"]).toBeUndefined();
 
     const api = headerRes();
     applyManageSecurityHeaders({ url: "/api/health" }, api);
     expect(api.headers["cache-control"]).toBe("no-store");
     expect(api.headers["content-security-policy"]).toBe(MANAGE_CONTENT_SECURITY_POLICY);
+  });
+
+  it("emits HSTS only for HTTPS requests", () => {
+    const encrypted = headerRes();
+    applyManageSecurityHeaders({ url: "/", socket: { encrypted: true } }, encrypted);
+    expect(encrypted.headers["strict-transport-security"]).toBe(MANAGE_STRICT_TRANSPORT_SECURITY);
+
+    delete process.env[TRUST_PROXY];
+    const forwardedUntrusted = headerRes();
+    applyManageSecurityHeaders({
+      url: "/",
+      headers: { "x-forwarded-proto": "https" },
+    }, forwardedUntrusted);
+    expect(forwardedUntrusted.headers["strict-transport-security"]).toBeUndefined();
+
+    process.env[TRUST_PROXY] = "true";
+    const forwarded = headerRes();
+    applyManageSecurityHeaders({
+      url: "/",
+      headers: { "x-forwarded-proto": "https, http" },
+    }, forwarded);
+    expect(forwarded.headers["strict-transport-security"]).toBe(MANAGE_STRICT_TRANSPORT_SECURITY);
+
+    const lastHttps = headerRes();
+    applyManageSecurityHeaders({
+      url: "/",
+      headers: { "x-forwarded-proto": "http, https" },
+    }, lastHttps);
+    expect(lastHttps.headers["strict-transport-security"]).toBe(MANAGE_STRICT_TRANSPORT_SECURITY);
+  });
+
+  it("normalizes odd paths before applying no-store", () => {
+    for (const url of ["/API/health", "//api/health", "/%61pi/health", "/api%2Fhealth", "/api/health?x=1#y"]) {
+      const res = headerRes();
+      applyManageSecurityHeaders({ url }, res);
+      expect(res.headers["cache-control"], url).toBe("no-store");
+    }
+
+    const asset = headerRes();
+    applyManageSecurityHeaders({ url: "/assets/app.js" }, asset);
+    expect(asset.headers["cache-control"]).toBeUndefined();
+
+    const malformed = headerRes();
+    applyManageSecurityHeaders({ url: "/%E0%A4%A" }, malformed);
+    expect(malformed.headers["cache-control"]).toBe("no-store");
   });
 });

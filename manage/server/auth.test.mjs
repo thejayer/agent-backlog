@@ -13,6 +13,7 @@ import {
   getOperatorAccessToken,
   getPreviousAccessToken,
   getSession,
+  resetAuthLogState,
   getViewerAccessToken,
   authorizeWorkItemCompletion,
   bearerTokenFromRequest,
@@ -52,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  resetAuthLogState();
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -562,16 +564,18 @@ describe("agent token rotation", () => {
     warn.mockRestore();
   });
 
-  it("accepts the previous token with one notice per request object", () => {
+  it("accepts the previous token with one notice across multiple requests", () => {
     process.env.MANAGE_AUTH_TOKEN = "current-token";
     process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const req = bearerReq("previous-token");
+    const first = bearerReq("previous-token");
+    const second = bearerReq("previous-token");
 
     expect(getPreviousAccessToken()).toBe("previous-token");
-    expect(hasValidBearer(req)).toBe(true);
-    expect(hasValidBearer(req)).toBe(true);
-    expect(getSession(req)).toMatchObject({
+    expect(hasValidBearer(first)).toBe(true);
+    expect(hasValidBearer(first)).toBe(true);
+    expect(hasValidBearer(second)).toBe(true);
+    expect(getSession(second)).toMatchObject({
       mode: "token",
       user: { sub: "bearer-token", role: "agent" },
     });
@@ -615,7 +619,7 @@ describe("agent token rotation", () => {
     process.env.MANAGE_AUTH_TOKEN = "agent-token";
     process.env.MANAGE_AUTH_TOKEN_PREVIOUS = "previous-token";
     process.env.MANAGE_VIEWER_TOKEN = "agent-token";
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     expect(hasValidBearer(bearerReq("agent-token"))).toBe(false);
     expect(hasValidViewerBearer(bearerReq("agent-token"))).toBe(false);
@@ -623,12 +627,16 @@ describe("agent token rotation", () => {
 
     process.env.MANAGE_VIEWER_TOKEN = "previous-token";
     expect(getPreviousAccessToken()).toBe("");
+    expect(getPreviousAccessToken()).toBe("");
     expect(hasValidBearer(bearerReq("previous-token"))).toBe(false);
-    expect(console.warn.mock.calls.some((args) =>
+    const collision = warn.mock.calls.filter((args) =>
       String(args[0] || "").includes("Ignoring MANAGE_AUTH_TOKEN_PREVIOUS"),
-    )).toBe(true);
+    );
+    expect(collision).toHaveLength(1);
+    expect(collision[0][0]).toContain("must differ from MANAGE_VIEWER_TOKEN");
+    expect(collectedLogText(warn)).not.toContain("previous-token");
 
-    vi.restoreAllMocks();
+    warn.mockRestore();
   });
 
   it("disables previous when it equals the operator token or the effective non-production operator token", () => {

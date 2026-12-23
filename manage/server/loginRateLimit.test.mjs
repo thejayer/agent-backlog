@@ -171,6 +171,16 @@ describe("createLoginRateLimiter", () => {
     expect(partial.max).toBe(10);
     expect(partial.windowMs).toBe(900_000);
     expect(partial.maxKeys).toBe(10_000);
+
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX = "abc";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS = "2ms";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS = "-3";
+    process.env.MANAGE_TRUST_PROXY_HOPS = "2.9";
+    const junk = createLoginRateLimiter();
+    expect(junk.max).toBe(10);
+    expect(junk.windowMs).toBe(900_000);
+    expect(junk.maxKeys).toBe(10_000);
+    expect(junk.trustProxyHops).toBe(1);
   });
 
   it("normalizes IPv4-mapped IPv6 addresses", () => {
@@ -186,6 +196,14 @@ describe("createLoginRateLimiter", () => {
     untrusted.recordFailure(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.9" } }));
     expect(untrusted.inspect(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.10" } })).limited).toBe(true);
     expect(untrusted.inspect(reqFor("10.0.0.2", { headers: { "x-forwarded-for": "198.51.100.9" } })).limited).toBe(false);
+
+    for (const value of ["TRUE", "1", "yes"]) {
+      process.env.MANAGE_TRUST_PROXY = value;
+      const ignored = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+      ignored.recordFailure(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.9" } }));
+      expect(ignored.inspect(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.10" } })).limited).toBe(true);
+      expect(ignored.inspect(reqFor("10.0.0.2", { headers: { "x-forwarded-for": "198.51.100.9" } })).limited).toBe(false);
+    }
 
     process.env.MANAGE_TRUST_PROXY = "true";
     const trusted = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
@@ -213,6 +231,47 @@ describe("createLoginRateLimiter", () => {
     expect(limiter.inspect(reqFor("10.0.0.1", {
       headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.7" },
     })).limited).toBe(true);
+    expect(limiter.inspect(reqFor("10.0.0.1", {
+      headers: { "x-forwarded-for": "203.0.113.8, 203.0.113.7" },
+    })).limited).toBe(true);
+  });
+
+  it("keys MANAGE_TRUST_PROXY_HOPS=2 from the right and falls back to the socket IP", () => {
+    const twoHops = createLoginRateLimiter({
+      max: 1,
+      windowMs: 60_000,
+      now: () => 5_000,
+      trustProxy: true,
+      trustProxyHops: 2,
+    });
+    twoHops.recordFailure(reqFor("10.0.0.9", {
+      headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.7, 10.0.0.2" },
+    }));
+    expect(twoHops.clientKey(reqFor("10.0.0.8", {
+      headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.7, 10.0.0.2" },
+    }))).toBe("203.0.113.7");
+    expect(twoHops.inspect(reqFor("10.0.0.8", {
+      headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.7, 10.0.0.2" },
+    })).limited).toBe(true);
+
+    const short = createLoginRateLimiter({
+      max: 1,
+      windowMs: 60_000,
+      now: () => 5_000,
+      trustProxy: true,
+      trustProxyHops: 2,
+    });
+    expect(short.clientKey(reqFor("192.0.2.55", {
+      headers: { "x-forwarded-for": "198.51.100.1" },
+    }))).toBe("192.0.2.55");
+  });
+
+  it("normalizes IPv6 client keys so casing variants share a bucket", () => {
+    const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    limiter.recordFailure(reqFor("2001:DB8::1"));
+    expect(limiter.clientKey(reqFor("2001:db8::1"))).toBe("2001:db8::1");
+    expect(limiter.inspect(reqFor("2001:db8::1")).limited).toBe(true);
+    expect(limiter.inspect(reqFor("2001:DB8::1")).limited).toBe(true);
   });
 
   it("reserves in-flight login attempts so concurrent bodies cannot exceed the max", () => {
@@ -246,6 +305,27 @@ describe("createLoginRateLimiter", () => {
 
     expect(limiter.size()).toBeLessThanOrEqual(3);
     expect(limiter.inspect(locked).limited).toBe(true);
+  });
+
+  it("fails closed for a new key when every stored key is locked out", () => {
+    const limiter = createLoginRateLimiter({
+      max: 2,
+      windowMs: 60_000,
+      maxKeys: 3,
+      now: () => 5_000,
+    });
+
+    for (const ip of ["10.0.0.1", "10.0.0.2", "10.0.0.3"]) {
+      limiter.recordFailure(reqFor(ip));
+      limiter.recordFailure(reqFor(ip));
+      expect(limiter.inspect(reqFor(ip)).limited).toBe(true);
+    }
+
+    expect(limiter.begin(reqFor("10.0.0.4")).limited).toBe(true);
+    expect(limiter.size()).toBe(3);
+    expect(limiter.inspect(reqFor("10.0.0.1")).limited).toBe(true);
+    expect(limiter.inspect(reqFor("10.0.0.2")).limited).toBe(true);
+    expect(limiter.inspect(reqFor("10.0.0.3")).limited).toBe(true);
   });
 });
 
@@ -294,7 +374,7 @@ describe("POST /api/auth/login rate limit", () => {
     expect(fail.status).toBe(401);
   });
 
-  it("rate-limits overlapping login bodies from one IP", async () => {
+  it("rate-limits more than max concurrent slow-body wrong-token POSTs from one IP", async () => {
     resetLoginRateLimiter({ max: 2, windowMs: 60_000, now: () => 1_000 });
 
     function startHeldLogin() {

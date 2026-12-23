@@ -50,12 +50,12 @@ function forwardedClientIp(req, hops) {
     .split(",")
     .map((part) => normalizeClientIp(part))
     .filter((part) => isValidIp(part));
+  const offset = Math.max(1, hops);
 
-  if (parts.length === 0) {
+  if (parts.length < offset) {
     return "";
   }
 
-  const offset = Math.min(Math.max(hops, 1), parts.length);
   return parts[parts.length - offset];
 }
 
@@ -130,6 +130,28 @@ export function createLoginRateLimiter({
     return removed;
   }
 
+  function hasUnlockedKey(nowMs) {
+    for (const timestamps of failures.values()) {
+      if (pruneTimestamps(timestamps, nowMs).length < max) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function canAdmitKey(key, nowMs) {
+    if (failures.has(key) || inFlightCount(key) > 0 || failures.size < maxKeys) {
+      return true;
+    }
+
+    pruneExpiredKeys(nowMs);
+    if (failures.size < maxKeys) {
+      return true;
+    }
+
+    return hasUnlockedKey(nowMs);
+  }
+
   function ensureCapacity(key, nowMs) {
     if (failures.has(key) || failures.size < maxKeys) {
       return true;
@@ -165,6 +187,10 @@ export function createLoginRateLimiter({
     }
 
     if (timestamps.length >= max || timestamps.length + inFlightCount(key) >= max) {
+      return limitedResult(key, timestamps, nowMs);
+    }
+
+    if (reserve && !canAdmitKey(key, nowMs)) {
       return limitedResult(key, timestamps, nowMs);
     }
 

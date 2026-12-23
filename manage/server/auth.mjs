@@ -96,6 +96,10 @@ function logAuthMessageOnce(message) {
   console.warn(message);
 }
 
+export function resetAuthLogState() {
+  loggedAuthMessages.clear();
+}
+
 export function getMissingProductionAuthConfig() {
   if (!isProduction()) {
     return [];
@@ -368,14 +372,8 @@ export function bearerTokenFromRequest(req) {
   return match ? match[1] : "";
 }
 
-const previousAgentTokenNotices = new WeakSet();
-
-function noticePreviousAgentToken(req) {
-  if (!req || previousAgentTokenNotices.has(req)) {
-    return;
-  }
-  previousAgentTokenNotices.add(req);
-  console.warn(
+function noticePreviousAgentToken() {
+  logAuthMessageOnce(
     "Manage agent request authenticated with MANAGE_AUTH_TOKEN_PREVIOUS; update the caller to the current token.",
   );
 }
@@ -397,7 +395,7 @@ export function hasValidBearer(req) {
   const matchesPrevious = Boolean(previousToken) && safeEqual(supplied, previousToken);
 
   if (matchesPrevious && !matchesCurrent) {
-    noticePreviousAgentToken(req);
+    noticePreviousAgentToken();
   }
 
   return matchesCurrent || matchesPrevious;

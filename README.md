@@ -225,11 +225,17 @@ Roles: **operator/admin** (full), **viewer** (`workspace:view`), **agent**
 
 The production Node server (`npm start` / the container) sets
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-`Referrer-Policy: strict-origin-when-cross-origin`, and a strict
-`Content-Security-Policy` on every response. `/api` and `/agent` responses also
-get `Cache-Control: no-store`. `npm run dev` serves the API through Vite
-middleware, so those headers apply only when `manage/server.mjs` handles the
-request.
+`Referrer-Policy: strict-origin-when-cross-origin`,
+`Permissions-Policy: camera=(), microphone=(), geolocation=()`,
+`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Resource-Policy: same-origin`, and a strict
+`Content-Security-Policy` on every response. HTTPS requests also get
+`Strict-Transport-Security: max-age=31536000; includeSubDomains`
+(plain HTTP, including local smoke tests, does not). `/api` and `/agent`
+responses also get `Cache-Control: no-store` after the path is normalized
+(query/fragment stripped, leading slashes collapsed, percent-decoding,
+lowercased). `npm run dev` serves the API through Vite middleware, so those
+headers apply only when `manage/server.mjs` handles the request.
 
 ## Storage
 

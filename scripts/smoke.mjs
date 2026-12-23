@@ -9,7 +9,10 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import { MANAGE_CONTENT_SECURITY_POLICY } from "../manage/server/securityHeaders.mjs";
+import {
+  MANAGE_CONTENT_SECURITY_POLICY,
+  MANAGE_PERMISSIONS_POLICY,
+} from "../manage/server/securityHeaders.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = process.env.SMOKE_PORT || "4187";
@@ -111,7 +114,11 @@ try {
     return response.headers.get("x-content-type-options") === "nosniff"
       && response.headers.get("x-frame-options") === "DENY"
       && response.headers.get("referrer-policy") === "strict-origin-when-cross-origin"
-      && response.headers.get("content-security-policy") === MANAGE_CONTENT_SECURITY_POLICY;
+      && response.headers.get("content-security-policy") === MANAGE_CONTENT_SECURITY_POLICY
+      && response.headers.get("permissions-policy") === MANAGE_PERMISSIONS_POLICY
+      && response.headers.get("cross-origin-opener-policy") === "same-origin"
+      && response.headers.get("cross-origin-resource-policy") === "same-origin"
+      && response.headers.get("strict-transport-security") == null;
   }
 
   const home = await fetch(`${base}/`);

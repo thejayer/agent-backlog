@@ -1,0 +1,241 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSessionCookie, hasValidLoginToken } from "./auth.mjs";
+import {
+  createLoginRateLimiter,
+  inspectLoginRateLimit,
+  normalizeClientIp,
+  recordLoginFailure,
+  resetLoginRateLimiter,
+} from "./loginRateLimit.mjs";
+import { routeManageRequest } from "./manageRoutes.mjs";
+
+const ENV_KEYS = [
+  "MANAGE_AUTH_SECRET",
+  "MANAGE_AUTH_TOKEN",
+  "MANAGE_OPERATOR_TOKEN",
+  "MANAGE_LOGIN_RATE_LIMIT_MAX",
+  "MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS",
+  "MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS",
+  "MANAGE_TRUST_PROXY",
+];
+
+let savedEnv;
+
+beforeEach(() => {
+  savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  for (const key of ENV_KEYS) delete process.env[key];
+  process.env.MANAGE_AUTH_SECRET = "login-rate-secret";
+  process.env.MANAGE_AUTH_TOKEN = "agent-token";
+  process.env.MANAGE_OPERATOR_TOKEN = "operator-token";
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  resetLoginRateLimiter();
+  vi.restoreAllMocks();
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+});
+
+function reqFor(ip, extra = {}) {
+  return {
+    headers: extra.headers || {},
+    socket: { remoteAddress: ip },
+  };
+}
+
+async function loginRequest({
+  token = "wrong-token",
+  remoteAddress = "203.0.113.10",
+  method = "POST",
+  headers = {},
+} = {}) {
+  const payload = JSON.stringify({ token });
+  const req = {
+    method,
+    url: "/api/auth/login",
+    headers: { "content-type": "application/json", ...headers },
+    socket: { remoteAddress },
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(payload);
+    },
+  };
+  const res = {
+    statusCode: 0,
+    headers: {},
+    body: "",
+    setHeader(name, value) {
+      this.headers[String(name).toLowerCase()] = value;
+    },
+    end(body = "") {
+      this.body = body;
+    },
+  };
+  await routeManageRequest(req, res, "http://127.0.0.1");
+  return {
+    status: res.statusCode,
+    headers: res.headers,
+    json: res.body ? JSON.parse(res.body) : null,
+    req,
+  };
+}
+
+describe("createLoginRateLimiter", () => {
+  it("allows attempts under the limit and blocks the failure after the max", () => {
+    const limiter = createLoginRateLimiter({ max: 3, windowMs: 60_000, now: () => 1_000 });
+    const req = reqFor("192.0.2.10");
+
+    expect(limiter.inspect(req).limited).toBe(false);
+    limiter.recordFailure(req);
+    limiter.recordFailure(req);
+    limiter.recordFailure(req);
+    expect(limiter.inspect(req)).toMatchObject({ limited: true, retryAfter: 60 });
+  });
+
+  it("slides the window when the clock advances", () => {
+    let nowMs = 0;
+    const limiter = createLoginRateLimiter({
+      max: 2,
+      windowMs: 1_000,
+      now: () => nowMs,
+    });
+    const req = reqFor("192.0.2.11");
+
+    limiter.recordFailure(req);
+    nowMs = 100;
+    limiter.recordFailure(req);
+    expect(limiter.inspect(req).limited).toBe(true);
+
+    nowMs = 1_000;
+    expect(limiter.inspect(req).limited).toBe(false);
+    limiter.recordFailure(req);
+    expect(limiter.inspect(req).limited).toBe(true);
+    expect(limiter.inspect(req).retryAfter).toBe(1);
+  });
+
+  it("clears failures after a success", () => {
+    const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    const req = reqFor("192.0.2.12");
+    limiter.recordFailure(req);
+    expect(limiter.inspect(req).limited).toBe(true);
+    limiter.recordSuccess(req);
+    expect(limiter.inspect(req).limited).toBe(false);
+  });
+
+  it("keeps separate IPs independent", () => {
+    const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    limiter.recordFailure(reqFor("192.0.2.13"));
+    expect(limiter.inspect(reqFor("192.0.2.13")).limited).toBe(true);
+    expect(limiter.inspect(reqFor("192.0.2.14")).limited).toBe(false);
+  });
+
+  it("never exceeds the key cap after many distinct IPs", () => {
+    const limiter = createLoginRateLimiter({
+      max: 2,
+      windowMs: 60_000,
+      maxKeys: 5,
+      now: () => 5_000,
+    });
+
+    for (let i = 0; i < 40; i += 1) {
+      limiter.recordFailure(reqFor(`203.0.113.${i}`));
+    }
+
+    expect(limiter.size()).toBeLessThanOrEqual(5);
+  });
+
+  it("reads env overrides and falls back for invalid values", () => {
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX = "4";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS = "2000";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS = "7";
+    const configured = createLoginRateLimiter();
+    expect(configured.max).toBe(4);
+    expect(configured.windowMs).toBe(2000);
+    expect(configured.maxKeys).toBe(7);
+
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX = "0";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS = "nope";
+    process.env.MANAGE_LOGIN_RATE_LIMIT_MAX_KEYS = "-3";
+    const fallback = createLoginRateLimiter();
+    expect(fallback.max).toBe(10);
+    expect(fallback.windowMs).toBe(900_000);
+    expect(fallback.maxKeys).toBe(10_000);
+  });
+
+  it("normalizes IPv4-mapped IPv6 addresses", () => {
+    expect(normalizeClientIp("::ffff:192.0.2.8")).toBe("192.0.2.8");
+    const limiter = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    limiter.recordFailure(reqFor("::ffff:192.0.2.8"));
+    expect(limiter.inspect(reqFor("192.0.2.8")).limited).toBe(true);
+    expect(limiter.inspect(reqFor("::FFFF:192.0.2.8")).limited).toBe(true);
+  });
+
+  it("ignores X-Forwarded-For unless trust proxy is opted in", () => {
+    const untrusted = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    untrusted.recordFailure(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.9" } }));
+    expect(untrusted.inspect(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.10" } })).limited).toBe(true);
+    expect(untrusted.inspect(reqFor("10.0.0.2", { headers: { "x-forwarded-for": "198.51.100.9" } })).limited).toBe(false);
+
+    process.env.MANAGE_TRUST_PROXY = "true";
+    const trusted = createLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 5_000 });
+    trusted.recordFailure(reqFor("10.0.0.1", { headers: { "x-forwarded-for": "198.51.100.9, 10.0.0.1" } }));
+    expect(trusted.inspect(reqFor("10.0.0.8", { headers: { "x-forwarded-for": "198.51.100.9" } })).limited).toBe(true);
+    expect(trusted.inspect(reqFor("10.0.0.8", { headers: { "x-forwarded-for": "198.51.100.10" } })).limited).toBe(false);
+  });
+});
+
+describe("POST /api/auth/login rate limit", () => {
+  it("returns 429 with Retry-After after the configured failures and does not evaluate the token", async () => {
+    let nowMs = 0;
+    resetLoginRateLimiter({ max: 2, windowMs: 15_000, now: () => nowMs });
+
+    const first = await loginRequest();
+    const second = await loginRequest();
+    expect(first.status).toBe(401);
+    expect(second.status).toBe(401);
+    expect(first.json).toEqual({ error: "Invalid access token" });
+
+    const blocked = await loginRequest({ token: "operator-token" });
+    expect(blocked.status).toBe(429);
+    expect(blocked.json).toEqual({
+      error: "Too many login attempts. Try again later.",
+      code: "LOGIN_RATE_LIMITED",
+    });
+    expect(Number(blocked.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+    expect(hasValidLoginToken("operator-token")).toBe(true);
+
+    nowMs = 15_000;
+    const afterWindow = await loginRequest({ token: "operator-token" });
+    expect(afterWindow.status).toBe(200);
+    expect(String(afterWindow.headers["set-cookie"] || "")).toContain("manage_session");
+  });
+
+  it("resets on a successful login so the same IP can fail again later", async () => {
+    resetLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
+    const success = await loginRequest({ token: "operator-token" });
+    expect(success.status).toBe(200);
+
+    const fail = await loginRequest();
+    expect(fail.status).toBe(401);
+    const blocked = await loginRequest();
+    expect(blocked.status).toBe(429);
+  });
+
+  it("does not count non-POST methods", async () => {
+    resetLoginRateLimiter({ max: 1, windowMs: 60_000, now: () => 1_000 });
+    const get = await loginRequest({ method: "GET" });
+    expect(get.status).toBe(405);
+    const fail = await loginRequest();
+    expect(fail.status).toBe(401);
+  });
+});
+
+describe("session cookie helper still works alongside the limiter", () => {
+  it("can mint an operator cookie after a successful login", () => {
+    expect(createSessionCookie()).toContain("manage_session");
+    expect(inspectLoginRateLimit(reqFor("127.0.0.1")).limited).toBe(false);
+    recordLoginFailure(reqFor("127.0.0.1"));
+  });
+});

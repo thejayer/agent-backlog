@@ -59,6 +59,43 @@ function hasConflictingAccessTokens() {
   return Boolean(agentToken && operatorToken && agentToken === operatorToken);
 }
 
+function configuredViewerToken() {
+  return process.env.MANAGE_VIEWER_TOKEN || "";
+}
+
+function effectiveOperatorTokenForConflict() {
+  return process.env.MANAGE_OPERATOR_TOKEN || getOperatorAccessToken();
+}
+
+function viewerTokenConflictReasons(viewerToken = configuredViewerToken()) {
+  if (!viewerToken) {
+    return [];
+  }
+
+  const reasons = [];
+  const accessToken = getAccessToken();
+  if (accessToken && viewerToken === accessToken) {
+    reasons.push("MANAGE_VIEWER_TOKEN (must differ from MANAGE_AUTH_TOKEN)");
+  }
+
+  const operatorToken = effectiveOperatorTokenForConflict();
+  if (operatorToken && viewerToken === operatorToken) {
+    reasons.push("MANAGE_VIEWER_TOKEN (must differ from MANAGE_OPERATOR_TOKEN)");
+  }
+
+  return reasons;
+}
+
+const loggedAuthMessages = new Set();
+
+function logAuthMessageOnce(message) {
+  if (loggedAuthMessages.has(message)) {
+    return;
+  }
+  loggedAuthMessages.add(message);
+  console.warn(message);
+}
+
 export function getMissingProductionAuthConfig() {
   if (!isProduction()) {
     return [];
@@ -70,6 +107,7 @@ export function getMissingProductionAuthConfig() {
     invalid.push("MANAGE_OPERATOR_TOKEN (must differ from MANAGE_AUTH_TOKEN)");
   }
 
+  invalid.push(...viewerTokenConflictReasons());
   return invalid;
 }
 
@@ -91,6 +129,46 @@ export function getOperatorAccessToken() {
   }
 
   return configuredOperatorToken();
+}
+
+export function getViewerAccessToken() {
+  const viewerToken = configuredViewerToken();
+  if (!viewerToken) {
+    return "";
+  }
+
+  const conflicts = viewerTokenConflictReasons(viewerToken);
+  if (conflicts.length > 0) {
+    for (const reason of conflicts) {
+      logAuthMessageOnce(`Ignoring MANAGE_VIEWER_TOKEN: ${reason}`);
+    }
+    return "";
+  }
+
+  return viewerToken;
+}
+
+export function getPreviousAccessToken() {
+  const previousToken = process.env.MANAGE_AUTH_TOKEN_PREVIOUS || "";
+  if (!previousToken) {
+    return "";
+  }
+
+  const viewerToken = configuredViewerToken();
+  if (viewerToken && previousToken === viewerToken) {
+    return "";
+  }
+
+  if (process.env.MANAGE_OPERATOR_TOKEN && previousToken === process.env.MANAGE_OPERATOR_TOKEN) {
+    return "";
+  }
+
+  const operatorToken = getOperatorAccessToken();
+  if (operatorToken && previousToken === operatorToken) {
+    return "";
+  }
+
+  return previousToken;
 }
 
 function sign(value) {
@@ -275,28 +353,51 @@ export function getCookieSession(req) {
   };
 }
 
+export function bearerTokenFromRequest(req) {
+  const auth = req?.headers?.authorization || "";
+  const match = String(auth).match(/^Bearer\s+(.+)$/i);
+  return match ? match[1] : "";
+}
+
+const previousAgentTokenNotices = new WeakSet();
+
+function noticePreviousAgentToken(req) {
+  if (!req || previousAgentTokenNotices.has(req)) {
+    return;
+  }
+  previousAgentTokenNotices.add(req);
+  console.warn(
+    "Manage agent request authenticated with MANAGE_AUTH_TOKEN_PREVIOUS; update the caller to the current token.",
+  );
+}
+
 export function hasValidBearer(req) {
-  const auth = req.headers.authorization || "";
-  const match = auth.match(/^Bearer\s+(.+)$/i);
-
-  if (!match) {
+  const supplied = bearerTokenFromRequest(req);
+  if (!supplied) {
     return false;
   }
 
-  const supplied = Buffer.from(match[1]);
+  const configuredViewer = configuredViewerToken();
+  if (configuredViewer && safeEqual(supplied, configuredViewer)) {
+    return false;
+  }
+
   const accessToken = getAccessToken();
+  const previousToken = getPreviousAccessToken();
+  const matchesCurrent = Boolean(accessToken) && safeEqual(supplied, accessToken);
+  const matchesPrevious = Boolean(previousToken) && safeEqual(supplied, previousToken);
 
-  if (!accessToken) {
-    return false;
+  if (matchesPrevious && !matchesCurrent) {
+    noticePreviousAgentToken(req);
   }
 
-  const expected = Buffer.from(accessToken);
+  return matchesCurrent || matchesPrevious;
+}
 
-  if (supplied.length !== expected.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(supplied, expected);
+export function hasValidViewerBearer(req) {
+  const supplied = bearerTokenFromRequest(req);
+  const expected = getViewerAccessToken();
+  return Boolean(supplied) && Boolean(expected) && safeEqual(supplied, expected);
 }
 
 export function getSession(req) {
@@ -304,6 +405,20 @@ export function getSession(req) {
 
   if (cookieSession) {
     return cookieSession;
+  }
+
+  if (hasValidViewerBearer(req)) {
+    return {
+      mode: "token",
+      user: {
+        sub: "manage-viewer",
+        login: "manage-viewer",
+        name: "",
+        avatarUrl: "",
+        provider: "token",
+        role: "viewer",
+      },
+    };
   }
 
   if (hasValidBearer(req)) {

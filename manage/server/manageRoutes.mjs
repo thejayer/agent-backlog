@@ -13,6 +13,7 @@ import {
   isPublicRoute,
 } from "./auth.mjs";
 import { authorizeManageRequest, managePermissions, requireBrowserWriteProtection, roleHasPermission } from "./authorization.mjs";
+import { inspectLoginRateLimit, recordLoginFailure, recordLoginSuccess } from "./loginRateLimit.mjs";
 import {
   ingestGithubPacketSignal,
   loadPacketRoom,
@@ -285,13 +286,25 @@ async function handleRoute(req, res, baseUrl) {
       return true;
     }
 
+    const limited = inspectLoginRateLimit(req);
+    if (limited.limited) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      sendJson(res, 429, {
+        error: "Too many login attempts. Try again later.",
+        code: "LOGIN_RATE_LIMITED",
+      });
+      return true;
+    }
+
     const body = await readJsonBody(req);
 
     if (!hasValidLoginToken(body.token)) {
+      recordLoginFailure(req);
       sendJson(res, 401, { error: "Invalid access token" });
       return true;
     }
 
+    recordLoginSuccess(req);
     res.setHeader("Set-Cookie", createSessionCookie());
     sendJson(res, 200, { authenticated: true });
     return true;

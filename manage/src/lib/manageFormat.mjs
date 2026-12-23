@@ -1,6 +1,6 @@
 import { priorityOptions, repositories, statusOptions } from "../data/workItems.mjs";
 import { deriveRepoHealthStatus } from "./repoHealth.mjs";
-import { itemLabels } from "../features/backlog/useBacklogController.mjs";
+import { itemLabels } from "./itemLabels.mjs";
 
 export function formatStatus(statusId) {
   return statusOptions.find((status) => status.id === statusId)?.label || statusId;

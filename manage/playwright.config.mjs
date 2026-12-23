@@ -27,6 +27,7 @@ export default defineConfig({
       MANAGE_AUTH_SECRET: manageAuthSecret,
       MANAGE_AUTH_TOKEN: manageAuthToken,
       MANAGE_OPERATOR_TOKEN: manageOperatorToken,
+      MANAGE_VIEWER_TOKEN: "",
       MANAGE_BASE_URL: "http://127.0.0.1:5186",
       MANAGE_COOKIE_SECURE: "false",
       NODE_ENV: "test",

@@ -184,8 +184,9 @@ npm run agent -- closeout TASK-101 --repo your-org/web-app --pr 1   # verifies t
 | GET/POST | `/api/github/reconciliation` | Match cached merged PRs to packets, or create a follow-up |
 | GET/POST | `/api/backups` | List / create state snapshots |
 
-All routes except the public ones require a signed operator session cookie or
-`Authorization: Bearer <MANAGE_AUTH_TOKEN>` for agent lifecycle routes.
+All routes except the public ones require a signed operator session cookie,
+`Authorization: Bearer <MANAGE_AUTH_TOKEN>` for agent lifecycle routes, or
+`Authorization: Bearer <MANAGE_VIEWER_TOKEN>` for read-only workspace GETs.
 
 ## Auth
 
@@ -194,15 +195,38 @@ Roles: **operator/admin** (full), **viewer** (`workspace:view`), **agent**
 
 - **Agents** use `MANAGE_AUTH_TOKEN` as a bearer token for claim, status,
   bootstrap, next, next-key, and `POST /api/agent/tasks`. That token **cannot**
-  create a browser session.
+  create a browser session. During rotation, set `MANAGE_AUTH_TOKEN_PREVIOUS` to
+  the old agent token, redeploy, move callers to the current token, watch for
+  `Manage agent request authenticated with MANAGE_AUTH_TOKEN_PREVIOUS` in the
+  logs, then unset previous and redeploy. Env is read at process start.
+- **Viewers** (optional `MANAGE_VIEWER_TOKEN`) use a bearer token for
+  `workspace:view` GETs (`/api/initiatives`, `/api/work-items`,
+  `/api/github/sync`, `/api/github/reconciliation`). The viewer token must
+  differ from the agent and operator tokens; a collision disables it (and
+  refuses to start in production). It cannot mint a cookie, cannot complete
+  packets, and cannot call agent or write routes.
 - **Humans** sign in with GitHub OAuth (allowlisted logins via
   `MANAGE_ALLOWED_GITHUB_LOGINS`) and/or a separate operator / break-glass token
   (`MANAGE_OPERATOR_TOKEN`, local default `manage-local`). The two tokens must
-  differ.
+  differ. GitHub sign-in is a redirect, not a form post.
 - Cookie-authenticated writes require a same-origin `Origin` header or
   `x-csrf-protection: 1`.
+- `POST /api/auth/login` is rate-limited per client IP (default 10 failures per
+  15 minutes; `MANAGE_LOGIN_RATE_LIMIT_MAX`, `MANAGE_LOGIN_RATE_LIMIT_WINDOW_MS`).
+  The limiter uses `req.socket.remoteAddress` and does not trust
+  `X-Forwarded-For` unless `MANAGE_TRUST_PROXY=true`. Behind a reverse proxy
+  without that opt-in, all clients share the proxy's IP.
 - In production the server **refuses to start** if `MANAGE_AUTH_TOKEN` or
-  `MANAGE_AUTH_SECRET` is missing, or if the operator and agent tokens collide.
+  `MANAGE_AUTH_SECRET` is missing, or if the operator, agent, or viewer tokens
+  collide.
+
+The production Node server (`npm start` / the container) sets
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: strict-origin-when-cross-origin`, and a strict
+`Content-Security-Policy` on every response. `/api` and `/agent` responses also
+get `Cache-Control: no-store`. `npm run dev` serves the API through Vite
+middleware, so those headers apply only when `manage/server.mjs` handles the
+request.
 
 ## Storage
 
@@ -231,7 +255,9 @@ docker run -p 8080:8080 \
   agent-backlog
 ```
 
-The image builds the UI and serves UI + API from `manage/server.mjs` on `:8080`.
+The image builds the UI and serves UI + API from `manage/server.mjs` on `:8080`
+as the unprivileged `node` user. Only the runtime import graph is copied into
+the image (no tests, no `scripts/`).
 
 ## Tests
 

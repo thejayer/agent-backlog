@@ -127,6 +127,44 @@ describe("packet event store", () => {
     }).evidenceUrl).toBe("https://github.com/your-org/web-app/pull/12");
   });
 
+  it("rejects evidence URLs with ASCII control characters between slashes", () => {
+    for (const evidenceUrl of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\t\\evil.com"]) {
+      try {
+        normalizePacketEvent({
+          packetKey: "TASK-717",
+          kind: "lifecycle",
+          type: "progress",
+          evidenceUrl,
+        });
+        expect.unreachable(`expected ${JSON.stringify(evidenceUrl)} to be rejected`);
+      } catch (error) {
+        expect(error.statusCode).toBe(400);
+        expect(error.message).toMatch(/trusted https link/);
+      }
+    }
+
+    expect(normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "/agent/TASK-717.md",
+    }).evidenceUrl).toBe("/agent/TASK-717.md");
+
+    expect(normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "https://github.com/your-org/web-app/pull/12",
+    }).evidenceUrl).toBe("https://github.com/your-org/web-app/pull/12");
+
+    expect(normalizePacketEvent({
+      packetKey: "TASK-717",
+      kind: "lifecycle",
+      type: "progress",
+      evidenceUrl: "https://cursor.com/agents/example",
+    }).evidenceUrl).toBe("https://cursor.com/agents/example");
+  });
+
   it("skips a malformed JSONL tail and keeps earlier events readable", async () => {
     await appendPacketEvent({
       id: "evt-good",
